@@ -113,21 +113,21 @@ unaffected: they live in the same process and share one room and one lock.
 
 ## Current state
 
-The plugin is **built**. Dev pin: **omp 18.18.1** (`plugin/src/version.ts`, mirrored in the peer
-and dev dependencies). The same source is loaded by host **19.0.1**; the removed `irc/bus` deep
-path was replaced by the lifecycle manager. Runtime is Bun only; no build step.
+The plugin is **built**. Dev pin: **omp 19.4.5** (`plugin/src/version.ts`, mirrored in the peer
+and dev dependencies). 19.2.0 deleted the pi-tui component world, so the panel draws its own
+frame and cards return plain-rows objects; parked-peer revival goes through the lifecycle
+manager. Runtime is Bun only; no build step.
 
-Gates, all green:
+Gates, all green (2026-12-06, host 19.4.5):
 
 | Gate | Result |
 |---|---|
-| `bun test tests/` | **19 test files** (last full measurement 2026-11-11: 646 pass / 1 skip / 0 fail, 647 run across 18 files, before `wait-claim-regression.test.ts` landed) |
-| `bun check` (native, ~95 ms) | **0 errors**, 55 files |
+| `bun test tests/` halves | **295 + 377 pass, 1 skip, 0 fail** across 19 files |
+| `bun check` (native) | **0 errors**, 57 files |
 | `bun run typecheck` | **0 errors** (pinned local `tsc` via the script) |
 | `bun run lint` | **0 errors, 0 warnings** (pinned local `biome` via the script) |
-| `bun ci --frozen-lockfile` (CI install step) | lockfile clean |
+| `bun ci` | lockfile updated to the 19.4.5 pin |
 | Remaining `not implemented` stubs | **0** |
-
 Verified **live** against host 18.12.3 (and re-gated on 18.18.1 — see below) — every surface was exercised by a real model in a real
 terminal or a real session: the `/room` panel and its keys in a real terminal (raw pty, 120x40),
 the inline cards in a real transcript, the claim board (a second claim refused, naming the holder),

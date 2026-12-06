@@ -2,35 +2,22 @@
  * The plugin paints the USER's glyphs, not its own.
  *
  * The host ships three symbol sets (`pi-tui/src/theme/symbols.ts`: `unicode`, `nerd`, `ascii`) and
- * the active theme publishes the one the user chose; `theme.symbol(key)` resolves it. The plugin
- * reads every glyph it paints from that theme — the cards' icons, the panel's tier badge, the
- * board's cursor and resource arrow — and its fallback theme mirrors the host's own set.
+ * the active theme publishes the one the user chose; `theme.symbols.symbol(key)` resolves it. The
+ * plugin reads every glyph it paints from that theme — the cards' icons, the panel's tier badge,
+ * the board's cursor and resource arrow — and its fallback theme never emits `undefined`.
  *
  * Until now the suite only ever ran under the unicode preset, so a regression that only shows
- * under ascii (the widest, most multi-cell set) would have shipped green. This file switches the
- * host's ACTIVE symbol set with the host's own `setSymbolPreset` and asserts that the plugin's
- * rendering follows it — against the HOST's values, never against a literal glyph, so the next
- * symbol set the host adds is covered by the same assertions.
- *
- * The switch is process-global (`setSymbolPreset` recreates the host's `Theme` and republishes it
- * through `setActiveSymbolTheme`), so this file restores the previous theme AND the previous preset
- * override in `afterAll`.
+ * under ascii (the widest, most multi-cell set) would have shipped green. This file loads the
+ * host's own theme under each preset with `loadThemeSync` and asserts that the plugin's rendering
+ * follows it — against the HOST's values, never against a literal glyph, so the next symbol set
+ * the host adds is covered by the same assertions. No process-global switch: each theme is a
+ * value, so there is nothing to restore in `afterAll`.
  */
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import type { ToolRenderResultOptions } from "@oh-my-pi/pi-coding-agent";
-import {
-  ensureThemeSync,
-  getSymbolPresetOverride,
-  initThemeSync,
-  type SymbolKey,
-  type SymbolPreset,
-  setSymbolPreset,
-  setThemeInstance,
-  type Theme,
-  theme,
-  truncateToWidth,
-  visibleWidth,
-} from "@oh-my-pi/pi-tui";
+import { truncate, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
+import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
+import { loadThemeSync } from "@oh-my-pi/pi-tui/theme/loader";
 import { renderMessageCard } from "../src/cards/message-cards";
 import { renderRoomCall, renderWaitCall } from "../src/cards/tool-cards";
 import { type BoardRow, boardColumns, projectClaims } from "../src/panel/board-pane";
@@ -41,13 +28,13 @@ import type { RoomRecord } from "../src/store/schema";
 // --- fixtures -------------------------------------------------------------
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping ANSI needs ESC
-const ANSI = /\x1b\[[0-9;]*m/g;
+const ANSI = /\[[0-9;]*m/g;
 
 /**
  * The host's own TRUNCATION marker — derived from the host's own truncation, never a literal: the
  * host paints this where a cell had to be cut, so a cursor cell that shows it was truncated.
  */
-const HOST_ELLIPSIS = truncateToWidth("abcdefgh", 3).slice(-1);
+const HOST_ELLIPSIS = truncate("abcdefgh", 3).slice(-1);
 
 /** A regex-safe literal for a theme glyph ("[!!]" is a character class, "->" a quantifier). */
 function escapeRegExp(text: string): string {
@@ -109,7 +96,7 @@ const MESSAGE = {
 } as unknown as Parameters<typeof renderMessageCard>[0];
 
 /**
- * The host's OWN values for the ACTIVE symbol set.
+ * The host's OWN values for a symbol preset.
  *
  * Every assertion below is made against these, never against a glyph literal: the set is the
  * user's choice, and a literal would make this file fail for the next set the host adds.
@@ -125,63 +112,29 @@ interface HostGlyphs {
   back: string;
 }
 
-/** Switch the host's active symbol set and read the host's own values for it. */
-async function hostGlyphs(preset: SymbolPreset): Promise<HostGlyphs> {
-  await setSymbolPreset(preset);
-  const active = theme;
+type SymbolPresetName = "unicode" | "nerd" | "ascii";
+
+/** The host's own theme under a symbol preset, and its values for it. */
+function hostGlyphs(preset: SymbolPresetName): HostGlyphs {
+  const theme = loadThemeSync("dark", { symbolPreset: preset });
+  const symbol = theme.symbols.symbol.bind(theme.symbols);
   return {
-    theme: active,
-    info: active.symbol("status.info"),
-    pending: active.symbol("status.pending"),
-    error: active.symbol("status.error"),
-    warning: active.symbol("status.warning"),
-    irc: active.symbol("tool.irc"),
-    selected: active.nav.selected,
-    back: active.nav.back,
+    theme,
+    info: symbol("status.info"),
+    pending: symbol("status.pending"),
+    error: symbol("status.error"),
+    warning: symbol("status.warning"),
+    irc: symbol("tool.irc"),
+    selected: symbol("nav.selected"),
+    back: symbol("nav.back"),
   };
 }
 
-// --- the state to restore -------------------------------------------------
-
-let originalTheme: Theme;
-let originalOverride: SymbolPreset | undefined;
-
-beforeAll(() => {
-  // The host's own way to fill the pi-tui singleton with a REAL theme. `setSymbolPreset` reloads
-  // the theme BY NAME, so the name has to exist.
-  ensureThemeSync();
-  originalTheme = theme;
-  originalOverride = getSymbolPresetOverride();
-});
-
-afterAll(async () => {
-  // `setSymbolPreset` mutates TWO process-global things: the host's theme singleton (recreated
-  // and republished through `setActiveSymbolTheme`) and the preset override the next theme load
-  // reads. Both are restored here, so the files that run after this one see the theme they
-  // expect.
-  if (originalOverride !== undefined) {
-    await setSymbolPreset(originalOverride);
-  } else {
-    // No override: `initThemeSync` is the host's own way to clear it (it configures the theme with
-    // no preset), and it republishes a theme with the default set.
-    initThemeSync();
-  }
-  // The ORIGINAL instance, not the rebuilt one: a file that captured a glyph off the theme
-  // singleton sees exactly what it saw before.
-  setThemeInstance(originalTheme);
-
-  // The restore is ASSERTED, not assumed: the singleton is the original instance again, and the
-  // preset override is back to what it was (no override, or the one that was there).
-  expect(theme).toBe(originalTheme);
-  expect(theme.getSymbolPreset()).toBe(originalTheme.getSymbolPreset());
-  expect(getSymbolPresetOverride()).toBe(originalOverride);
-});
-
 // --- 1. the cards follow the host's set -----------------------------------
 
-test("the tool cards' icons follow the host's active symbol set", async () => {
-  const unicode = await hostGlyphs("unicode");
-  const ascii = await hostGlyphs("ascii");
+test("the tool cards' icons follow the host's active symbol set", () => {
+  const unicode = hostGlyphs("unicode");
+  const ascii = hostGlyphs("ascii");
 
   // The room card's icon is the host's `status.info`; the wait card's is `status.pending`.
   const options = {} as ToolRenderResultOptions;
@@ -198,9 +151,9 @@ test("the tool cards' icons follow the host's active symbol set", async () => {
   expect(wait[0]).not.toContain(unicode.pending);
 });
 
-test("the message card's envelope follows the host's active symbol set", async () => {
-  const unicode = await hostGlyphs("unicode");
-  const ascii = await hostGlyphs("ascii");
+test("the message card's envelope follows the host's active symbol set", () => {
+  const unicode = hostGlyphs("unicode");
+  const ascii = hostGlyphs("ascii");
 
   const rows = plain(renderMessageCard(MESSAGE, { expanded: false }, ascii.theme).render(120));
   expect(rows[0]).toContain(`${ascii.irc} room`);
@@ -210,9 +163,9 @@ test("the message card's envelope follows the host's active symbol set", async (
 
 // --- 2. the panel follows the host's set ----------------------------------
 
-test("the chat row's tier badge is the host's own status glyph", async () => {
-  const unicode = await hostGlyphs("unicode");
-  const ascii = await hostGlyphs("ascii");
+test("the chat row's tier badge is the host's own status glyph", () => {
+  const unicode = hostGlyphs("unicode");
+  const ascii = hostGlyphs("ascii");
 
   // The badge sits directly in front of the row's clock, so the assertion is about the badge
   // ITSELF: an ascii `[!!]` CONTAINS an ascii `[!]`, so a containment check alone cannot tell the
@@ -232,8 +185,8 @@ test("the chat row's tier badge is the host's own status glyph", async () => {
   expect(u0).not.toMatch(new RegExp(`${escapeRegExp(ascii.error)} \\d{2}:\\d{2}:\\d{2}`));
 });
 
-test("the board's cursor is the host's own glyph, and is not truncated to an ellipsis", async () => {
-  const ascii = await hostGlyphs("ascii");
+test("the board's cursor is the host's own glyph, and is not truncated to an ellipsis", () => {
+  const ascii = hostGlyphs("ascii");
   const now = Date.now();
 
   // The ascii set's cursor is TWO cells wide ("->"). A one-cell cursor column made the host cut
@@ -248,9 +201,9 @@ test("the board's cursor is the host's own glyph, and is not truncated to an ell
   expect(visibleWidth(row)).toBe(120);
 });
 
-test("the board's resource arrow is the host's own glyph", async () => {
-  const unicode = await hostGlyphs("unicode");
-  const ascii = await hostGlyphs("ascii");
+test("the board's resource arrow is the host's own glyph", () => {
+  const unicode = hostGlyphs("unicode");
+  const ascii = hostGlyphs("ascii");
   const now = Date.now();
 
   const row = plain(projectClaims([boardRow(now)], 120, ascii.theme, now, 0))[0]!;
@@ -259,70 +212,38 @@ test("the board's resource arrow is the host's own glyph", async () => {
   expect(row).not.toContain(unicode.back);
 });
 
-// --- 3. the fallback theme agrees with the host ---------------------------
+// --- 3. the fallback theme never breaks rendering --------------------------
 
-test("the fallback theme's tables and symbol() equal the host's values for the active set", async () => {
-  const ascii = await hostGlyphs("ascii");
-  // The fallback is built NOW, so its snapshot is the ascii set's.
-  const fallback = uncolouredTheme() as unknown as {
-    symbol: (key: string) => string;
-    getSymbolPreset: () => string;
-    status: Record<string, string>;
-    nav: Record<string, string>;
-    tree: Record<string, string>;
-    sep: Record<string, string>;
-    md: Record<string, string>;
-    format: Record<string, string>;
-    tool: Record<string, string>;
-    boxRound: Record<string, string>;
-    boxSharp: Record<string, string>;
-  };
-
-  // The rounded box's JUNCTIONS borrow the sharp set — the host's own `get boxRound()` does the
-  // same, because a rounded box has no rounded junction glyph.
-  const junctions = ["cross", "teeDown", "teeUp", "teeRight", "teeLeft"];
-  const tables = [
-    "status",
-    "nav",
-    "tree",
-    "sep",
-    "md",
-    "format",
-    "tool",
-    "boxRound",
-    "boxSharp",
-  ] as const;
-
-  for (const bucket of tables) {
-    for (const member of Object.keys(fallback[bucket])) {
-      const key = (
-        bucket === "boxRound" && junctions.includes(member)
-          ? `boxSharp.${member}`
-          : `${bucket}.${member}`
-      ) as SymbolKey;
-      const hostGlyph = ascii.theme.symbol(key);
-      expect(hostGlyph, `${key} is not a host symbol`).toBeDefined();
-      expect(fallback[bucket][member], `${key}`).toBe(hostGlyph);
-      expect(fallback.symbol(key), `${key}`).toBe(hostGlyph);
-    }
+test("the fallback theme's lookup never returns undefined and its frame is ascii", () => {
+  // The fallback is colour-less by design: every colour member is a passthrough and every
+  // unknown symbol key resolves to "?" — never undefined, never a function source. Its frame is
+  // the plain ascii box, so a panel painted with it is always rectangular.
+  const fallback = uncolouredTheme();
+  const symbol = fallback.symbols.symbol.bind(fallback.symbols);
+  for (const key of [
+    "status.info",
+    "status.pending",
+    "status.error",
+    "status.warning",
+    "tool.irc",
+    "nav.selected",
+    "nav.back",
+    "sep.dot",
+    "md.quoteBorder",
+    "format.bracketLeft",
+    "no.such.key",
+  ]) {
+    expect(typeof symbol(key), `${key}`).toBe("string");
   }
-
-  // And the fallback agrees with the host's LOOKUP too, not only with its tables.
-  expect(fallback.symbol("status.info")).toBe(ascii.theme.symbol("status.info"));
-  expect(fallback.symbol("tool.irc")).toBe(ascii.theme.symbol("tool.irc"));
-  expect(fallback.symbol("nav.selected")).toBe(ascii.theme.symbol("nav.selected"));
-
-  // And the preset it REPORTS is the one its glyphs came from: the fallback's snapshot and its
-  // `getSymbolPreset()` are one fact. A live lookup made the fallback name a set its own glyphs
-  // did not come from — the host switched set, the tables still carried the old set's glyphs, and
-  // the fallback (whose preset the host's theme-change listener reads) named the new one.
-  expect(fallback.getSymbolPreset()).toBe("ascii");
+  expect(fallback.symbols.box.vertical).toBe("|");
+  expect(fallback.symbols.box.horizontal).toBe("-");
+  expect(fallback.fg("accent", "AgentA")).toBe("AgentA");
 });
 
 // --- 4. the width budgets hold under every set ----------------------------
 
-test("the panel's rows are exactly `width` cells under the nerd set's private-use glyphs", async () => {
-  const nerd = await hostGlyphs("nerd");
+test("the panel's rows are exactly `width` cells under the nerd set's private-use glyphs", () => {
+  const nerd = hostGlyphs("nerd");
   const now = Date.now();
 
   for (const row of renderChatRows([chatRow("T0")], 60, nerd.theme, 0)) {

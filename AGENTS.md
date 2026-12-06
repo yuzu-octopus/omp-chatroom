@@ -221,35 +221,33 @@ Detailed conventions and the not-covered list: `docs/research/omp-agent-notes/te
 ## Runtime/Tooling Preferences
 
 - **Bun only** — `bun` 1.4.4 (`engines.bun` >=1.4.4, the host's own floor). Package manager, runner, and runtime. No `node`, `npm`, or `npx`.
-- **Dev pin: omp 18.18.1.** The plugin pins it exactly in both `peerDependencies` and
+- **Dev pin: omp 19.4.5.** The plugin pins it exactly in both `peerDependencies` and
   `devDependencies` for development (`@oh-my-pi/pi-coding-agent`, `@oh-my-pi/pi-tui`,
-  `@oh-my-pi/pi-ai`, `@oh-my-pi/pi-utils`). The same source loads on host **19.0.1**: host 19
-  removed the `irc/bus` deep path, so parked-peer revival now imports
-  `@oh-my-pi/pi-coding-agent/registry/agent-lifecycle` and calls `ensureLive`. The twelve deep
-  subpath imports (`DEEP_SPECIFIERS`) are wildcard-only, not public API:
-  `@oh-my-pi/pi-coding-agent/{internal-urls/local-protocol,registry/agent-lifecycle,registry/agent-registry,session/harness-tags,utils/event-bus}`
-  and
-  `@oh-my-pi/pi-tui/{chat/messages,chrome/overlay-box,render/render-utils,render/status-line,theme/active-symbols,tools/irc,tools/renderer}`
-  — `theme/active-symbols` is the tenth (it is the host's own symbol lookup, which the plugin's
-  theme shim resolves through rather than copying). `tools/irc` is the eleventh, and it is the
-  cross-agent delivery contract: a worker-thread peer session accepts only `deliverIrcMessage`,
-  whose message is that type. `registry/agent-lifecycle` is the twelfth: a mention to an IDLE
-  worker works because `ensureLive` revives a parked/aborted ref from its transcript before the
-  normal session send. Two of the twelve are imported by the
+  `@oh-my-pi/pi-ai`, `@oh-my-pi/pi-utils`). 19.2.0 deleted the whole pi-tui component world, so
+  the panel draws its own frame from the handed-in theme and cards return plain-rows objects —
+  nothing imports pi-tui components anymore. Parked-peer revival goes through
+  `@oh-my-pi/pi-coding-agent/registry/agent-lifecycle` (`ensureLive`) before the normal session
+  send. The nine deep subpath imports (`DEEP_SPECIFIERS`) are wildcard-only, not public API:
+  `@oh-my-pi/pi-coding-agent/{internal-urls/local-protocol,registry/agent-lifecycle,registry/agent-registry,session/harness-tags,utils/event-bus,irc/irc-types}`
+  (the last is type-only) plus the sanctioned `@oh-my-pi/pi-tui/{text/width,theme/contract,theme/runtime}`.
+  `irc/irc-types` is the cross-agent delivery contract: a worker-thread peer session accepts only
+  `deliverIrcMessage`, whose message is that type. Two of the nine are imported by the
   TESTS only (`pi-coding-agent/internal-urls/local-protocol` and `pi-coding-agent/utils/event-bus`): no
   source file imports them, but they are still subpaths the plugin resolves, so they belong in the
   list a host bump is audited against.
-  `@oh-my-pi/pi-utils` was imported by eight source files while
-  undeclared; it is now declared in both dependency blocks.
   `tests/drift.test.ts` asserts the installed host — and the global install, when one exists —
   equals `HOST_VERSION_PIN`, and ESM-imports the store-critical four of them;
-  `tests/host-contract.test.ts` resolves every subpath the plugin imports (including
-  `theme/active-symbols`) and asserts its named export, so a host bump that moves one fails
-  there, naming the specifier, instead of at first use inside a panel. A load-time check in
-  `src/index.ts` compares the host's own `VERSION` against the pin and **warns**; it never
-  throws, because a room that still works beats a plugin that refuses to load.
+  `tests/host-contract.test.ts` resolves every subpath the plugin imports and asserts its named
+  export, so a host bump that moves one fails there, naming the specifier, instead of at first use
+  inside a panel. A load-time check in `src/index.ts` compares the host's own `VERSION` against the
+  pin and **warns**; it never throws, because a room that still works beats a plugin that refuses
+  to load.
   Whoever bumps the global omp must re-pin (`package.json` + `bun.lock` + `HOST_VERSION_PIN`) —
-  the host moves fast and the drift gate only guards the pinned version.
+  the host moves fast and the drift gate only guards the pinned version. **Loader rule learned
+  2026-12-06:** every deep import must also be proven under `omp models -e` — `irc/bus` resolves
+  under plain bun but NOT under the extension loader (its `Snowflake` import fails where every
+  sibling deep import loads), so a green suite is not a green load. The bus would be the nicer
+  revive call; the loader vetoes it.
 - **No hot reload.** Extension factories bind once per session tree; source edits need a new session.
 - **Python via `uv`**, never `python3`/`pip` (global agent rule).
 - Biome config: `indentStyle: space`, `indentWidth: 2`, `lineWidth: 100`,

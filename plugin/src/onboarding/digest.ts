@@ -83,8 +83,7 @@ const DIGEST_CACHE = globalMap<string, DigestCacheEntry>("__roomDigestCache");
  * `list()` returns a fresh array per call, so this is a pure read with no retained reference.
  */
 function censusFingerprint(): string {
-  return AgentRegistry.global()
-    .list()
+  return [...AgentRegistry.global().list()]
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     .map((ref) => `${ref.id}:${ref.status}:${ref.session === null ? 0 : 1}`)
     .join(",");
@@ -172,8 +171,8 @@ function renderDigest(
   // §5.4 U8 survives: idle agents are still the first to be cut when ROSTER_CAP bites — but that is
   // a SELECTION pass, resolved before the render, so it decides who is dropped without reordering
   // who stays. (`list()` returns a fresh array, so both sorts are on a private copy.)
-  const roster = AgentRegistry.global()
-    .list()
+  const roster = [...AgentRegistry.global().list()]
+
     .sort(
       (a, b) =>
         (a.status === "idle" ? 1 : 0) - (b.status === "idle" ? 1 : 0) ||

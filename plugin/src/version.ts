@@ -1,52 +1,41 @@
-// X6 — the installed host is 18.18.1 (verified in @oh-my-pi/pi-coding-agent/package.json).
+// X6 — the installed host is 19.4.5 (verified in @oh-my-pi/pi-coding-agent/package.json).
 // The pin mirrors package.json `peerDependencies`; tests/drift.test.ts asserts the two agree.
-export const HOST_VERSION_PIN = "18.18.1";
+export const HOST_VERSION_PIN = "19.4.5";
 
-// Every deep specifier the plugin imports (`[deep]` in the host map) — source OR test. The drift
-// test imports the store-critical four and asserts each resolves non-undefined; this list is the
-// full set the plugin imports anywhere, kept in one place so a host bump has a single list to
-// audit. Four have an explicit barrel (`pi-coding-agent/internal-urls`, `pi-tui/chrome`,
-// `pi-tui/render`, `pi-tui/tools`); the two highest-risk without one are
-// `pi-tui/theme/active-symbols` and `pi-coding-agent/session/harness-tags`.
+// Every deep specifier the plugin imports (`[deep]` in the host map) — source OR test. The
+// drift test imports the store-critical four and asserts each resolves non-undefined; this list
+// is the full set the plugin imports anywhere, kept in one place so a host bump has a single
+// list to audit.
 //
-// The first four are the store-critical surface; the rest are listed so a future phase fails loudly
-// on drift rather than at first use. Two of the twelve are imported by the TESTS only
-// (`pi-coding-agent/internal-urls/local-protocol` and `pi-coding-agent/utils/event-bus`): no
-// source file imports them, but they are still subpaths the plugin resolves, so they belong in the
-// list a host bump is audited against.
+// 19.2.0 deleted the whole `@oh-my-pi/pi-tui` component world (`chat/messages`,
+// `chrome/overlay-box`, `render/*`, `theme/active-symbols`, `tools/irc`, `tools/renderer`): any
+// extension importing one fails to load. The panel draws its own frame from the theme it is
+// handed now, and cards return plain-rows objects — nothing imports pi-tui components anymore.
 //
-// `@oh-my-pi/pi-tui/overlays/agent-hub-renderer` used to be here — `statusGlyph`/`statusText` read
-// the host `theme` singleton and took the panel down with it. The roster strip now paints from the
-// theme it is handed (roster-strip.ts), so nothing imports it and listing it would gate a
-// dependency the plugin does not have. Ten, not eleven.
-//
-// The eleventh arrived with 18.18.1: `pi-tui/tools/irc`, whose `IrcMessage` is the shape of the
-// host's cross-agent delivery (`deliverIrcMessage`) — the only send a worker-thread peer session
-// accepts, so the type is part of the delivery contract, not an incidental import.
-//
-// `@oh-my-pi/pi-tui/theme/active-symbols` is the tenth: it is the host's own lookup for the
-// ACTIVE symbol set (unicode / nerd / ascii), which the plugin's theme shim reads — and snapshots
-// at construction — instead of carrying a copy of the host's symbol tables.
-//
-// The theme ladder's other half — the host's own way to fill the pi-tui module singleton with a
-// REAL theme (`initThemeSync`, with the user's symbol-preset override and colour-blind mode) and
-// to read the override back (`getSymbolPresetOverride`) — needs NO pin: all of them are exports of
-// Twelve, not eleven: `pi-coding-agent/registry/agent-lifecycle` carries `ensureLive`, which revives
-// a parked peer. Host 19 removed `irc/bus`; the lifecycle manager is the supported successor and
-// is also present in 18.18.1, so the plugin loads on both.
+// What remains, and why each is still here:
+// - the store-critical four (drift-imported): `local-protocol` (room roots), `agent-registry`
+//   (recipients), `harness-tags` (escaping), `event-bus` (test seam);
+// - `registry/agent-lifecycle`: `AgentLifecycleManager.global().ensureLive` revives a parked peer
+//   from its transcript before the capability-dispatched send. `irc/bus` would be the nicer call
+//   but its module does not resolve under the extension loader (its `Snowflake` import fails
+//   where every sibling deep import loads), so the revive-plus-send composes loader-safe pieces;
+// - `irc/irc-types` (type-only, erased at runtime): the `IrcMessage` shape a worker-thread peer
+//   session accepts — the delivery contract, not an incidental import;
+// - `pi-tui/text/width`: the sanctioned text measuring/truncation (`truncate`, `visibleWidth`,
+//   `replaceTabs`, `spaces`) — the migration doc's own replacement for the dead barrel helpers;
+// - `pi-tui/theme/contract` (type-only, erased at runtime) and `pi-tui/theme/runtime`
+//   (`currentTheme`, the resolved theme fallback): the migration doc's replacement for the dead
+//   theme singleton and the active-symbols mirror.
 export const DEEP_SPECIFIERS: readonly string[] = [
   "@oh-my-pi/pi-coding-agent/internal-urls/local-protocol",
   "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle",
   "@oh-my-pi/pi-coding-agent/registry/agent-registry",
   "@oh-my-pi/pi-coding-agent/session/harness-tags",
   "@oh-my-pi/pi-coding-agent/utils/event-bus",
-  "@oh-my-pi/pi-tui/chat/messages",
-  "@oh-my-pi/pi-tui/chrome/overlay-box",
-  "@oh-my-pi/pi-tui/render/render-utils",
-  "@oh-my-pi/pi-tui/render/status-line",
-  "@oh-my-pi/pi-tui/theme/active-symbols",
-  "@oh-my-pi/pi-tui/tools/irc",
-  "@oh-my-pi/pi-tui/tools/renderer",
+  "@oh-my-pi/pi-coding-agent/irc/irc-types",
+  "@oh-my-pi/pi-tui/text/width",
+  "@oh-my-pi/pi-tui/theme/contract",
+  "@oh-my-pi/pi-tui/theme/runtime",
 ];
 
 /**

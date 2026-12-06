@@ -6,12 +6,7 @@ import type {
   ExtensionContext,
   ToolDefinition,
 } from "@oh-my-pi/pi-coding-agent";
-import {
-  describeWaitCall,
-  describeWaitResult,
-  renderWaitCall,
-  renderWaitResult,
-} from "../cards/tool-cards";
+import { renderWaitCall, renderWaitResult } from "../cards/tool-cards";
 import { hostSchema } from "../host-schema";
 import { safeRoomText } from "../onboarding/escape";
 import { clampTimeout } from "../store/config";
@@ -270,8 +265,6 @@ export function registerWaitForMessage(pi: ExtensionAPI): void {
     },
     renderCall: renderWaitCall,
     renderResult: renderWaitResult,
-    describeCall: describeWaitCall,
-    describeResult: describeWaitResult,
   } satisfies ToolDefinition<TSchema, WaitForMessageDetails> & {
     interruptible: boolean;
     handlesToolInterrupt: boolean;

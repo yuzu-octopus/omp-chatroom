@@ -82,17 +82,32 @@ test("DEEP_SPECIFIERS lists the Option A four plus the Option B surface", () => 
   expect(DEEP_SPECIFIERS.length).toBeGreaterThanOrEqual(4);
   expect(DEEP_SPECIFIERS).toContain("@oh-my-pi/pi-coding-agent/session/harness-tags");
   expect(DEEP_SPECIFIERS).toContain("@oh-my-pi/pi-coding-agent/internal-urls/local-protocol");
-  // The host's symbol lookup: a barrel-less subpath the plugin's theme shim resolves every
-  // painted glyph through, so a host bump that moves it must fail here, not inside a panel.
-  expect(DEEP_SPECIFIERS).toContain("@oh-my-pi/pi-tui/theme/active-symbols");
-  // 18.18.1 — the cross-agent delivery type. A worker-thread peer session accepts ONLY
-  // `deliverIrcMessage`, and that message's shape is `IrcMessage` from this subpath: if a bump
-  // moves it, the room's peer delivery must fail here rather than when the 9th subagent spawns.
-  expect(DEEP_SPECIFIERS).toContain("@oh-my-pi/pi-tui/tools/irc");
-  // Host 19 removed `irc/bus`; `registry/agent-lifecycle` owns `ensureLive`, the supported way to
-  // revive a parked peer before the normal session send. A bump that moves it must fail here.
+  // 19.2+ — the lifecycle manager revives a parked peer from its transcript before the normal
+  // session send. A bump that moves it must fail here, not when a mention reaches a parked peer.
   expect(DEEP_SPECIFIERS).toContain("@oh-my-pi/pi-coding-agent/registry/agent-lifecycle");
+  // `irc/irc-types` (type-only): the `IrcMessage` shape a worker-thread peer session accepts.
+  // `irc/bus` is deliberately ABSENT: the module does not resolve under the extension loader
+  // (its `Snowflake` import fails where every sibling deep import loads), so nothing imports it.
+  expect(DEEP_SPECIFIERS).toContain("@oh-my-pi/pi-coding-agent/irc/irc-types");
   expect(DEEP_SPECIFIERS).not.toContain("@oh-my-pi/pi-coding-agent/irc/bus");
+  // 19.2+ — the sanctioned text measuring/truncation (`truncate`, `visibleWidth`,
+  // `replaceTabs`, `spaces`) and the resolved-theme fallback (`currentTheme`): the migration
+  // doc's own replacements for the deleted pi-tui barrel helpers and theme singleton.
+  expect(DEEP_SPECIFIERS).toContain("@oh-my-pi/pi-tui/text/width");
+  expect(DEEP_SPECIFIERS).toContain("@oh-my-pi/pi-tui/theme/runtime");
+  // Gone with the 19.2.0 component-world deletion — an extension importing any of these no
+  // longer loads, so the plugin must not list (or import) them.
+  for (const dead of [
+    "@oh-my-pi/pi-tui/chat/messages",
+    "@oh-my-pi/pi-tui/chrome/overlay-box",
+    "@oh-my-pi/pi-tui/render/render-utils",
+    "@oh-my-pi/pi-tui/render/status-line",
+    "@oh-my-pi/pi-tui/theme/active-symbols",
+    "@oh-my-pi/pi-tui/tools/irc",
+    "@oh-my-pi/pi-tui/tools/renderer",
+  ]) {
+    expect(DEEP_SPECIFIERS, `${dead} must be gone`).not.toContain(dead);
+  }
 });
 
 test("each Option A deep specifier exports something, with no undefined members", () => {
@@ -133,7 +148,7 @@ async function readPluginManifest(): Promise<Record<string, unknown>> {
 
 test("the release manifest has one version and ships its license", async () => {
   const pkg = await readPluginManifest();
-  expect(pkg.version).toBe("0.1.2");
+  expect(pkg.version).toBe("0.1.3");
   // The host manager copies top-level version into the catalog entry; a second version here
   // silently drifts from what actually gets installed.
   const omp = requireObject(pkg.omp, "plugin omp manifest");

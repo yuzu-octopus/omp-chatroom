@@ -11,12 +11,7 @@ import type {
   AgentRegistryApi,
   AgentStatus,
 } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import {
-  describeWaitCall,
-  describeWaitResult,
-  renderWaitCall,
-  renderWaitResult,
-} from "../cards/tool-cards";
+import { renderWaitCall, renderWaitResult } from "../cards/tool-cards";
 import { hostSchema } from "../host-schema";
 import { safeRoomText } from "../onboarding/escape";
 import { clampTimeout } from "../store/config";
@@ -351,8 +346,6 @@ export function registerWaitForAgent(pi: ExtensionAPI): void {
     },
     renderCall: renderWaitCall,
     renderResult: renderWaitResult,
-    describeCall: describeWaitCall,
-    describeResult: describeWaitResult,
   } satisfies ToolDefinition<TSchema, WaitForAgentDetails> & {
     interruptible: boolean;
     handlesToolInterrupt: boolean;

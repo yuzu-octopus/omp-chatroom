@@ -1,6 +1,6 @@
 import { AgentRegistry, type ExtensionAPI, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { IrcMessage } from "@oh-my-pi/pi-coding-agent/irc/irc-types";
 import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
-import type { IrcMessage } from "@oh-my-pi/pi-tui/tools/irc";
 import { cardTypeFor } from "../cards/message-cards";
 import { safeRoomText } from "../onboarding/escape";
 import { bumpCursor, markDeliveredT0 } from "../store/cursors";
@@ -160,9 +160,11 @@ export async function sendToTarget(
  * Send one room message to a peer whose ref has NO live session — a parked (kept-alive but
  * detached) or aborted subagent.
  *
- * Host 19 removed the `irc/bus` subpath, so revival now goes through the lifecycle manager's
- * `ensureLive` — the same operation the host's own bus used internally. Once it returns a session,
- * the normal capability-dispatched send path applies. Without this edge a mention to a parked
+ * The peer is revived from its transcript through the lifecycle manager — the same operation
+ * the host's own bus uses internally — and the normal capability-dispatched send path applies.
+ * `IrcBus` itself is deliberately NOT imported: the `irc/bus` module does not resolve under the
+ * extension loader (its `Snowflake` import fails where every sibling deep import loads), so the
+ * revive-plus-send composes only loader-safe pieces. Without this edge a mention to a parked
  * peer was skipped in silence — the common case in a long-running swarm, where every idle worker
  * is parked and only the busy ones have a session.
  *

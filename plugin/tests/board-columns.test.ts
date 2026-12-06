@@ -20,27 +20,18 @@
  *    cannot take it. The old trailing form ("AdverseLocust +2 waiting") lost the "+2" at the
  *    ten-cell floor, and who is waiting is the board's whole point.
  *
- * The assertions are made against the host's OWN truncation (`truncateToWidth`), never against a
+ * The assertions are made against the host's OWN truncation (`truncate`), never against a
  * literal ellipsis character: the host paints that where a cell had to be cut, and a literal would
  * make this file fail for the next host that changes its marker.
  */
-import { afterAll, beforeAll, expect, test } from "bun:test";
-import {
-  ensureThemeSync,
-  getSymbolPresetOverride,
-  initThemeSync,
-  type SymbolPreset,
-  setSymbolPreset,
-  setThemeInstance,
-  type Theme,
-  theme,
-  truncateToWidth,
-  visibleWidth,
-} from "@oh-my-pi/pi-tui";
+import { expect, test } from "bun:test";
+import { truncate, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
+import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
+import { loadThemeSync } from "@oh-my-pi/pi-tui/theme/loader";
 import { type BoardRow, projectClaims } from "../src/panel/board-pane";
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping ANSI needs ESC
-const ANSI = /\x1b\[[0-9;]*m/g;
+const ANSI = /\[[0-9;]*m/g;
 
 /** The rendered rows, ANSI-free. */
 function plain(rows: readonly string[]): string[] {
@@ -73,41 +64,18 @@ function leasedRow(now: number, ttlMs = DEFAULT_LEASE_MS): BoardRow {
   };
 }
 
-// --- the state to restore -------------------------------------------------
-
-let originalTheme: Theme;
-let originalOverride: SymbolPreset | undefined;
-
-beforeAll(() => {
-  // The host's own way to fill the pi-tui singleton with a REAL theme.
-  ensureThemeSync();
-  originalTheme = theme;
-  originalOverride = getSymbolPresetOverride();
-});
-
-afterAll(async () => {
-  // `setSymbolPreset` mutates TWO process-global things: the host's theme singleton (recreated
-  // and republished through `setActiveSymbolTheme`) and the preset override the next theme load
-  // reads. Both are restored here, so the files that run after this one see the theme they
-  // expect.
-  if (originalOverride !== undefined) {
-    await setSymbolPreset(originalOverride);
-  } else {
-    initThemeSync();
-  }
-  setThemeInstance(originalTheme);
-  expect(theme).toBe(originalTheme);
-  expect(getSymbolPresetOverride()).toBe(originalOverride);
-});
+/** The host's own theme under a symbol preset — no process-global switch, just a value. */
+function hostTheme(preset: "unicode" | "nerd" | "ascii"): Theme {
+  return loadThemeSync("dark", { symbolPreset: preset });
+}
 
 // --- the countdown ---------------------------------------------------------
 
-test("a 300 s lease reads as 5m at every real board width", async () => {
+test("a 300 s lease reads as 5m at every real board width", () => {
   const now = Date.now();
   // The ascii set is the WIDEST one (the cursor is "->" and the arrow is "<-"), so it is the case
   // where the board is tightest and the countdown is squeezed hardest.
-  await setSymbolPreset("ascii");
-  const ascii = theme;
+  const ascii = hostTheme("ascii");
 
   for (const width of BOARD_WIDTHS) {
     const row = plain(projectClaims([leasedRow(now)], width, ascii, now, 0))[0]!;
@@ -121,10 +89,9 @@ test("a 300 s lease reads as 5m at every real board width", async () => {
   }
 });
 
-test("the lease reads as the host formatter writes it under the unicode set too", async () => {
+test("the lease reads as the host formatter writes it under the unicode set too", () => {
   const now = Date.now();
-  await setSymbolPreset("unicode");
-  const unicode = theme;
+  const unicode = hostTheme("unicode");
 
   for (const width of BOARD_WIDTHS) {
     const row = plain(projectClaims([leasedRow(now)], width, unicode, now, 0))[0]!;
@@ -134,10 +101,9 @@ test("the lease reads as the host formatter writes it under the unicode set too"
   }
 });
 
-test("a 1800 s lease reads 30m, never the smaller-looking 180", async () => {
+test("a 1800 s lease reads 30m, never the smaller-looking 180", () => {
   const now = Date.now();
-  await setSymbolPreset("ascii");
-  const ascii = theme;
+  const ascii = hostTheme("ascii");
 
   // 1800 s in the old raw-seconds cell was "1800s" cut to a four-cell floor: "180…" — a reader saw
   // 180 s where the lease had 1800. `formatDuration(1_800_000)` is "30m".
@@ -149,10 +115,9 @@ test("a 1800 s lease reads 30m, never the smaller-looking 180", async () => {
   }
 });
 
-test("a 86400 s lease reads 1d, never 8640…", async () => {
+test("a 86400 s lease reads 1d, never 8640…", () => {
   const now = Date.now();
-  await setSymbolPreset("ascii");
-  const ascii = theme;
+  const ascii = hostTheme("ascii");
 
   // The lease cap is one day; `formatDuration(86_400_000)` is "1d". The raw-seconds cell rendered
   // it as "8640…" (four-cell floor) — a reader saw ten days short of the truth.
@@ -164,16 +129,15 @@ test("a 86400 s lease reads 1d, never 8640…", async () => {
   }
 });
 
-test("the widest string the formatter emits for a lease survives the floor", async () => {
+test("the widest string the formatter emits for a lease survives the floor", () => {
   const now = Date.now();
-  await setSymbolPreset("ascii");
-  const ascii = theme;
+  const ascii = hostTheme("ascii");
 
   // One day is the lease cap, so 86 399 s remaining — "23h59m" — is the widest countdown the board
   // can show, and six cells is what the floor must guarantee. A four-cell floor cut it to the
   // host's own ellipsis.
   const widest = "23h59m";
-  const cut = truncateToWidth(widest, 4);
+  const cut = truncate(widest, 4);
   for (const width of BOARD_WIDTHS) {
     const row = plain(projectClaims([leasedRow(now, MAX_LEASE_MS)], width, ascii, now + 1_000))[0]!;
     expect(visibleWidth(row)).toBe(width);
@@ -182,10 +146,9 @@ test("the widest string the formatter emits for a lease survives the floor", asy
   }
 });
 
-test("a short lease is not padded into a longer one", async () => {
+test("a short lease is not padded into a longer one", () => {
   const now = Date.now();
-  await setSymbolPreset("ascii");
-  const ascii = theme;
+  const ascii = hostTheme("ascii");
 
   // `formatDuration(12_000)` is "12.0s", five cells in a six-cell column: the host PADS the cell
   // (right-aligned), so the countdown reads " 12.0s" — the number is still the number.
@@ -204,10 +167,9 @@ test("a short lease is not padded into a longer one", async () => {
 
 // --- the holder cell -------------------------------------------------------
 
-test("a long holder id never eats the waiter count", async () => {
+test("a long holder id never eats the waiter count", () => {
   const now = Date.now();
-  await setSymbolPreset("ascii");
-  const ascii = theme;
+  const ascii = hostTheme("ascii");
 
   // A real agent id, and the holder column at its floor at every width here. The old cell put the
   // count last ("AdverseLocust +2 waiting"), so the tail truncation left "AdverseLo…" and the

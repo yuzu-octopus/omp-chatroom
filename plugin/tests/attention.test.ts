@@ -664,8 +664,8 @@ function registerSession(id: string, calls: Send[], result: boolean | "never" = 
 }
 
 test("deliver: a parked target is revived through the lifecycle manager, not skipped", async () => {
-  // Host 19 removed the IrcBus subpath; revival lives in `lifecycle.ensureLive`. A parked ref has
-  // no session, so a mention must revive it from its transcript before the normal send path runs.
+  // A parked ref has no session, so a mention revives it from its transcript before the normal
+  // send path runs. Anything the revived session accepts is a delivery.
   const root = tempRoot();
   const { pi, sends } = fakePi();
   const ctx = fakeCtx(root, "Sender");
@@ -696,6 +696,36 @@ test("deliver: a parked target is revived through the lifecycle manager, not ski
     expect(busSends[0]!.body).toContain("Other");
     expect(store.cursors.get(parked)).toBe(record.seq); // a revival IS a delivery
     expect(sends.length).toBe(0);
+  } finally {
+    AgentLifecycleManager.resetGlobalForTests();
+  }
+});
+
+test("deliver: a revived session with no send capability is a deliveryError", async () => {
+  // The revive succeeded but the session accepts nothing: nothing was issued. The cursor must
+  // not move and the seq must not count as given — the next pass re-selects it.
+  const root = tempRoot();
+  const { pi } = fakePi();
+  const ctx = fakeCtx(root, "Sender");
+  const store = roomStoreFor(ctx);
+  const parked = `attn-nocap-${Date.now()}`;
+  AgentRegistry.global().register({
+    id: parked,
+    displayName: parked,
+    kind: "sub",
+    status: "parked",
+    session: null,
+  });
+  AgentLifecycleManager.installGlobal({
+    ensureLive: async () => ({}),
+  } as never);
+  try {
+    const record = msg(1, { from: "Other", topic: "build", mention: [parked] });
+    await expect(deliver(pi, ctx, parked, record, "T0")).rejects.toThrow(
+      /accepts no agent message/,
+    );
+    expect(store.cursors.get(parked)).toBeUndefined();
+    expect(deliveredT0s(store.root, parked).has(record.seq)).toBe(false);
   } finally {
     AgentLifecycleManager.resetGlobalForTests();
   }

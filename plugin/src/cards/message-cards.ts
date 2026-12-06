@@ -1,16 +1,17 @@
 import type {
   ExtensionAPI,
+  ExtensionRows,
   MessageRenderer,
   MessageRenderOptions,
 } from "@oh-my-pi/pi-coding-agent";
-import { type Component, Ellipsis, type Theme, truncateToWidth } from "@oh-my-pi/pi-tui";
-import type { CustomMessage } from "@oh-my-pi/pi-tui/chat/messages";
-import { createCachedComponent } from "@oh-my-pi/pi-tui/render/render-utils";
-import { renderStatusLine } from "@oh-my-pi/pi-tui/render/status-line";
+import type { CustomMessage } from "@oh-my-pi/pi-coding-agent/session/transcript/messages";
+import { truncate } from "@oh-my-pi/pi-tui/text/width";
+import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
 import { formatAge } from "@oh-my-pi/pi-utils";
 import { safeRoomText } from "../onboarding/escape";
 import type { RoomRecord } from "../store/schema";
 import { bodyLines, COLLAPSED_QUOTE_LINES } from "./body-lines";
+import { cachedRows, renderStatusLine } from "./render";
 
 export type CardType = "room:message" | "room:mention" | "room:claim" | "room:board-delta"; // §7.3
 export const CARD_TYPES: readonly CardType[] = [
@@ -100,7 +101,7 @@ function topicOf(record: RoomRecord | undefined): string | undefined {
   if (!record || (record.kind !== "msg" && record.kind !== "note")) return undefined;
   const topic = record.topic;
   if (!topic) return undefined;
-  return truncateToWidth(cardField(topic), TOPIC_MAX, Ellipsis.Omit);
+  return truncate(cardField(topic), TOPIC_MAX, "");
 }
 
 /**
@@ -120,22 +121,22 @@ function frameComponent(
   message: CustomMessage,
   options: MessageRenderOptions,
   _theme: Theme,
-  render: (
-    width: number,
-    expanded: boolean,
-    record: RoomRecord | undefined,
-    body: string,
-  ) => string[],
-): Component {
+  render: (expanded: boolean, record: RoomRecord | undefined, body: string) => string[],
+): ExtensionRows {
   const record = recordOf(message);
   const body = bodyOf(message, record);
-  return createCachedComponent(
+  // The body text does not depend on the render width (its cap is the fixed BODY_LINE_CHARS),
+  // so the untruncated rows are computed once per expansion state and only the per-width
+  // truncation re-runs — byte-identical to computing both per width.
+  let cached: { expanded: boolean; lines: string[] } | undefined;
+  return cachedRows(
     () => options.expanded,
-    (width, expanded) =>
-      render(width, expanded, record, body).map((line) =>
-        truncateToWidth(line, width, Ellipsis.Unicode, true),
-      ),
-    { paddingX: 1 },
+    (width, expanded) => {
+      if (cached === undefined || cached.expanded !== expanded)
+        cached = { expanded, lines: render(expanded, record, body) };
+      return cached.lines.map((line) => truncate(line, width, "…", true));
+    },
+    1,
   );
 }
 
@@ -144,8 +145,8 @@ export function renderMessageCard(
   message: CustomMessage,
   options: MessageRenderOptions,
   theme: Theme,
-): Component {
-  return frameComponent(message, options, theme, (_width, expanded, record, body) => {
+): ExtensionRows {
+  return frameComponent(message, options, theme, (expanded, record, body) => {
     const from = record && "from" in record ? cardField(record.from) : "?";
     const replyTo = record?.kind === "msg" ? record.replyTo : undefined;
     const meta = [
@@ -157,8 +158,8 @@ export function renderMessageCard(
     const lines = [
       renderStatusLine(
         {
-          iconOverride: theme.styledSymbol("tool.irc", "accent"),
-          title: `room ${theme.nav.back} ${from}`,
+          iconOverride: theme.fg("accent", theme.symbols.symbol("tool.irc")),
+          title: `room ${theme.symbols.symbol("nav.back")} ${from}`,
           meta,
         },
         theme,
@@ -180,13 +181,13 @@ export function renderMentionCard(
   message: CustomMessage,
   options: MessageRenderOptions,
   theme: Theme,
-): Component {
-  return frameComponent(message, options, theme, (_width, expanded, record, body) => {
+): ExtensionRows {
+  return frameComponent(message, options, theme, (expanded, record, body) => {
     const from = record && "from" in record ? cardField(record.from) : "?";
     const meta = [
       // The addressing marker is the host's own "selected" glyph (the theme's active symbol set:
       // unicode / nerd / ascii), not a hardcoded one.
-      `${theme.nav.selected} me`,
+      `${theme.symbols.symbol("nav.selected")} me`,
       topicOf(record),
       performativeOf(record),
       record?.kind === "msg" && record.replyTo ? "reply" : undefined,
@@ -195,8 +196,8 @@ export function renderMentionCard(
     const lines = [
       renderStatusLine(
         {
-          iconOverride: theme.styledSymbol("tool.irc", "accent"),
-          title: `room ${theme.nav.back} ${from}`,
+          iconOverride: theme.fg("accent", theme.symbols.symbol("tool.irc")),
+          title: `room ${theme.symbols.symbol("nav.back")} ${from}`,
           meta,
         },
         theme,
@@ -218,8 +219,8 @@ export function renderClaimCard(
   message: CustomMessage,
   options: MessageRenderOptions,
   theme: Theme,
-): Component {
-  return frameComponent(message, options, theme, (_width, expanded, record) => {
+): ExtensionRows {
+  return frameComponent(message, options, theme, (expanded, record) => {
     const from = record && "from" in record ? cardField(record.from) : "?";
     const lines = [
       renderStatusLine(
@@ -229,7 +230,7 @@ export function renderClaimCard(
           // user's symbol set (ascii, nerd or unicode). Styled like every other card icon:
           // `renderStatusLine` paints `iconOverride` verbatim and only tones the `icon` enum
           // (`pi-tui/src/render/status-line.ts:34-35`).
-          iconOverride: theme.styledSymbol("status.pending", "accent"),
+          iconOverride: theme.fg("accent", theme.symbols.symbol("status.pending")),
           title: `room claim ${from}`,
           meta: [ageOf(message.timestamp)],
         },
@@ -244,11 +245,11 @@ export function renderClaimCard(
       // The pointer is the theme's own `nav.selected` (the host has no forward-arrow key; this is
       // its pointer glyph) rather than a hardcoded "→".
       lines.push(
-        `  ${theme.fg("toolOutput", `${theme.nav.selected} ${cardField(record.resource)}`)}`,
+        `  ${theme.fg("toolOutput", `${theme.symbols.symbol("nav.selected")} ${cardField(record.resource)}`)}`,
       );
       if (expanded) {
         lines.push(
-          `  ${theme.fg("dim", `ttl ${Math.round(record.ttlMs / 1000)}s${theme.sep.dot}seq ${record.seq}`)}`,
+          `  ${theme.fg("dim", `ttl ${Math.round(record.ttlMs / 1000)}s${theme.symbols.symbol("sep.dot")}seq ${record.seq}`)}`,
         );
       }
       return lines;
@@ -256,13 +257,13 @@ export function renderClaimCard(
     // The release marker is the theme's ERROR glyph (the host's "✘") — a lease that ended — and the
     // dash joining the two clauses is the theme's own `format.dash`.
     lines.push(
-      `  ${theme.fg("toolOutput", `${theme.symbol("status.error")} ${cardField(record.resource)} ${theme.format.dash} ${cardField(record.reason)}`)}`,
+      `  ${theme.fg("toolOutput", `${theme.symbols.symbol("status.error")} ${cardField(record.resource)} ${theme.symbols.symbol("format.dash")} ${cardField(record.reason)}`)}`,
     );
     if (expanded) {
       // `prevHolder` is free-form room text like `from` — `validateRecord` accepts any string —
       // and this row is built by hand, so it takes the same escaping + newline fold.
       lines.push(
-        `  ${theme.fg("dim", `prev holder ${cardField(record.prevHolder)}${theme.sep.dot}seq ${record.seq}`)}`,
+        `  ${theme.fg("dim", `prev holder ${cardField(record.prevHolder)}${theme.symbols.symbol("sep.dot")}seq ${record.seq}`)}`,
       );
     }
     return lines;
@@ -274,8 +275,8 @@ export function renderBoardDeltaCard(
   message: CustomMessage,
   options: MessageRenderOptions,
   theme: Theme,
-): Component {
-  return frameComponent(message, options, theme, (_width, expanded, record, body) => {
+): ExtensionRows {
+  return frameComponent(message, options, theme, (expanded, record, body) => {
     // Every name in this title is room-authored (`from`, `resource`, `holder`), so each goes
     // through `cardField`: `renderStatusLine` escapes nothing, and it only folds CR/LF.
     const title =
@@ -291,7 +292,7 @@ export function renderBoardDeltaCard(
         {
           // Styled, for the reason the claim card's flag documents: a bare `theme.symbol` glyph is
           // the one thing `renderStatusLine` will not tone.
-          iconOverride: theme.styledSymbol("status.info", "accent"),
+          iconOverride: theme.fg("accent", theme.symbols.symbol("status.info")),
           title,
           meta: [ageOf(message.timestamp)],
         },
@@ -316,7 +317,7 @@ export function renderBoardDeltaCard(
       // `details` is cast by `recordOf` and never re-validated on resume, so the discriminant and
       // the closed-set reason are still runtime strings here — they take the same fold as the rest.
       lines.push(
-        `  ${theme.fg("dim", `seq ${record.seq}${theme.sep.dot}${cardField(record.kind)}`)}`,
+        `  ${theme.fg("dim", `seq ${record.seq}${theme.symbols.symbol("sep.dot")}${cardField(record.kind)}`)}`,
       );
       if (record.kind === "gap")
         lines.push(`  ${theme.fg("toolOutput", `reason: ${cardField(record.reason)}`)}`);

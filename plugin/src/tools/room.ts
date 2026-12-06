@@ -24,12 +24,7 @@ import {
   unmuteTopic,
 } from "../attention/governor";
 import { classify, type Tier } from "../attention/tiers";
-import {
-  describeRoomCall,
-  describeRoomResult,
-  renderRoomCall,
-  renderRoomResult,
-} from "../cards/tool-cards";
+import { renderRoomCall, renderRoomResult } from "../cards/tool-cards";
 import { globalMap } from "../globals";
 import { hostSchema } from "../host-schema";
 import { resourceKey } from "../ids";
@@ -1254,8 +1249,6 @@ export function registerRoomTool(pi: ExtensionAPI): void {
     strict: true,
     renderCall: renderRoomCall,
     renderResult: renderRoomResult,
-    describeCall: describeRoomCall,
-    describeResult: describeRoomResult,
     async execute(
       _toolCallId,
       // 18.18.1 / Bun's checker: `Static<TParams>` collapses to `unknown` when the schema is the

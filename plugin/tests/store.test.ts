@@ -709,7 +709,9 @@ test("enforceRetention at scale drops exactly one prefix behind one gap (mutatio
 
 // --- F1: room tool registers card renderers ---
 
-test("room tool registers renderCall/renderResult/describeCall/describeResult", () => {
+test("room tool registers renderCall/renderResult (nodes-or-rows, no describe backend)", () => {
+  // 19.2.0 — tools return pi-tui nodes or a rows object from renderCall/renderResult;
+  // `describeCall`/`describeResult` are gone, so the room registers only the pair that loads.
   let tool: Record<string, unknown> | undefined;
   const pi = {
     zod: zodStub,
@@ -719,10 +721,10 @@ test("room tool registers renderCall/renderResult/describeCall/describeResult", 
   } as unknown as ExtensionAPI;
   registerRoomTool(pi);
   expect(tool).toBeDefined();
-  expect(tool!.renderCall).toBeDefined();
-  expect(tool!.renderResult).toBeDefined();
-  expect(tool!.describeCall).toBeDefined();
-  expect(tool!.describeResult).toBeDefined();
+  expect(typeof tool!.renderCall).toBe("function");
+  expect(typeof tool!.renderResult).toBe("function");
+  expect("describeCall" in tool!).toBe(false);
+  expect("describeResult" in tool!).toBe(false);
 });
 
 // --- F3: restoreOwnCursor is called by before_agent_start ---

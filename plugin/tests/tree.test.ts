@@ -256,6 +256,9 @@ function fakeModel(): Model<Api> {
     provider: "fake",
     baseUrl: "fake://",
     reasoning: false,
+    // 19.4.2+ — the thinking-loop guard reads `model.identity.class` on every `streamSimple`
+    // call. A real model always carries one; the stub names itself unclassified.
+    identity: { class: "unknown" },
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: 200_000,
     maxTokens: 32_768,

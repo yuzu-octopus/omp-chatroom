@@ -1,6 +1,11 @@
 # omp-agent-chatroom — build handoff
 
 Date 2026-10-07. **Option B is built, tested, and verified live.**
+Updated 2026-12-06: host re-pinned **18.18.1 → 19.4.5** across the 19.1.0–19.4.5 window (11
+releases). The plugin failed to load on 19.2+ (pi-tui component world deleted) and is ported:
+panel draws its own frame, cards return plain-rows objects, revival via `ensureLive`. 672 pass /
+1 skip, gates green. `irc/bus` is deliberately NOT imported — it does not resolve under the
+extension loader. See "Host 19.x catch-up (2026-12-06)" below.
 Updated 2026-10-19: host re-pinned to **18.12.2**, the room root moved into the **global omp
 session store**, and the audit fixes landed. See "Current state" below.
 Updated 2026-10-20: a fresh **live verification** against host 18.12.2 — the `/room` panel, the
@@ -11,11 +16,11 @@ global room root, the linked-plugin route and the legacy migration are now verif
 
 | Thing | Value |
 |---|---|
-| Host pin | **18.18.1** — `HOST_VERSION_PIN` (`plugin/src/version.ts`), `plugin/package.json` (peer + dev), `plugin/bun.lock` |
+| Host pin | **19.4.5** — `HOST_VERSION_PIN` (`plugin/src/version.ts`), `plugin/package.json` (peer + dev), `plugin/bun.lock` (re-pinned 2026-12-06 across host 19.1.0–19.4.5; see "Host 19.x catch-up") |
 | Declared host deps | `@oh-my-pi/pi-coding-agent`, `@oh-my-pi/pi-tui`, `@oh-my-pi/pi-ai`, **`@oh-my-pi/pi-utils`** (was imported by eight source files while undeclared) |
 | Room root | `getSessionsDir()/rooms/<16 hex of the project path>` — the global omp session store (`~/.omp/agent/sessions`, or `$XDG_DATA_HOME/omp/sessions`), **not** `<cwd>/.omp-room` |
 | Room-root exceptions | a project under the system temp dir stays project-local (a temp-dir project that is itself a git checkout may want its own `.omp-room/` ignore entry); a legacy `<cwd>/.omp-room` is MOVED into the global store once — copied there (its `config.json` travels with it, so the pinned `roomId` survives), verified, and then removed from the project tree, which keeps no `.omp-room` at all. A SKIPPED migration (the legacy room is held by a LIVE process, the pinned room id matches no log, or the target already has a room) removes nothing and leaves the legacy room byte-for-byte intact; the copy is taken under both rooms' locks |
-| Tests | **19 test files** (`bun test tests/`, or the `test:halves-a`/`test:halves-b` split; last full measurement 2026-11-11: 646 pass / 1 skip / 0 fail, 647 run across 18 files, before `tests/wait-claim-regression.test.ts` landed) |
+| Tests | **19 test files** (`test:halves-a`/`test:halves-b` split; 2026-12-06: 295 + 377 pass / 1 skip / 0 fail on host 19.4.5) |
 | New test files | `plugin/tests/room-root.test.ts` (21 tests: global vs temp resolution, one-room-per-project, the migration, its no-clobber rule, its naming rules and its two locks) and `plugin/tests/room-root-e2e.test.ts` (2 tests: the room really lands in the global store, and a legacy room is migrated — both in a child process with a fresh XDG base) |
 | Newest test file | `plugin/tests/wait-claim-regression.test.ts` pins the release-driven promotion of a claim waiter after a foreign win and the R4 wait-cycle rules; it is in `test:halves-b` |
 | The ranked list, all ten | R1 (the fencing token) · R2 (renew-on-re-claim) · R3 (dependency-ordered claims) · R4 (the wait-for cycle check) · R5 (the measurement records) · R6 (the topic's status ledger, written by the topic's claim holder) · R7 (idempotency keys) · R8 (the Skill as four procedural modules; the always-on rule trimmed) · R9 (the board's who-is-blocked-on-what view) · R10 — **decided not to build** a retrieval tool. See `plans/020-effectiveness-round.md` |
@@ -444,3 +449,36 @@ the suite cannot do for itself.
 | `plugin/tests/room-root.test.ts` | the room-root resolver and the one-time legacy migration |
 | `plugin/tests/room-root-e2e.test.ts` | the same, end to end: a child process with a fresh XDG base proves the room lands in the global store and the legacy room is migrated |
 | this file, "Live verification (2026-10-20)" | the live evidence against host 18.12.3 — panel rendering, global room root, legacy migration, linked-plugin route |
+
+## Host 19.x catch-up (2026-12-06)
+
+11 host releases since the last pin (19.1.0 → 19.4.5, 2026-11-21 → 2026-12-05). The plugin failed
+to load on 19.2+: 19.2.0 deleted the pi-tui component world and changed tool renderers to
+nodes-or-rows. Ported and re-pinned to **19.4.5** (`package.json` peer+dev, `bun.lock`,
+`HOST_VERSION_PIN`, release **0.1.3**).
+
+What changed, by slice:
+
+- **Delivery** (`attention/delivery.ts`): `IrcMessage` moves to `pi-coding-agent/irc/irc-types`
+  (type-only). Parked-peer revival stays on `ensureLive` + capability send — `IrcBus` is
+  deliberately NOT imported: the `irc/bus` module resolves under plain bun but NOT under the
+  extension loader (its `Snowflake` import fails where all eight sibling deep imports load), so a
+  green suite is not a green load. Every deep import is now also proven under `omp models -e`.
+- **Cards** (`cards/*`, four tool registrations): `Theme` is type-only from
+  `pi-tui/theme/contract`; `truncate`/`visibleWidth`/`replaceTabs`/`spaces` from
+  `pi-tui/text/width`; glyphs via `theme.symbols.symbol(…)`; `renderStatusLine` and the row-cache
+  vendored byte-identical; the whole TSP/`describe*` backend deleted; `renderCall`/`renderResult`
+  return `{ render(width) }` rows.
+- **Panel** (`panel/*`): frame reimplemented from `theme.symbols.box`; `Component`/`LayoutRenderer`
+  replaced by rows objects; minimal local key decoder; `host-theme.ts` slimmed 913 → 133 lines
+  (`resolveTheme` = injected, else `currentTheme()`, else colour-less fallback).
+- **Compactor seam** (`tree.test.ts`): the fake model gains `identity: { class: "unknown" }` —
+  19.4.2's thinking-loop guard reads `model.identity.class` on every `streamSimple` call.
+- **Modes**: `cacheWarming: false` → `"off"` (e2e helper).
+- **Contract tests**: `DEEP_SPECIFIERS` 12 → 9 (seven dead pi-tui paths out, `lifecycle` back,
+  `irc/irc-types` in); `host-contract` resolves the new set and asserts the new theme shape.
+
+Gates (2026-12-06, host 19.4.5 binary, dev 19.4.5): halves-a 295 pass / 1 skip, halves-b 377 pass /
+0 fail; `bun check` 0 errors (57 files); `bun run typecheck` 0; `bun run lint` clean. Suite-only
+verification — the live-model/TUI checks in "Live verification (2026-10-20)" are carried over from
+18.12.3, not re-run on 19.4.5 (needs the human's terminal).

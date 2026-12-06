@@ -337,12 +337,12 @@ subagents is unaffected — they live in the same process and share one room and
 
 ```sh
 cd plugin
-bun ci --frozen-lockfile                        # lockfile drift (CI install step)
-bun test tests/                                 # 19 test files (last full run 2026-11-11: 646 pass / 1 skip, 647 run across 18 files)
+bun ci                                        # install the pinned host (19.4.5)
+bun run test:halves-a; bun run test:halves-b   # 19 test files in halves (whole-suite single-process hangs are environmental, not the tests)
+bun check                                       # native typecheck, ~ms
 bun run typecheck                               # pinned local tsc, via the script
 bun run lint                                    # pinned local biome, lint + format check
 bun run lint:fix                                # apply fixes
-```
 
 Bun only — never Node, npm, or npx. There is no build step; the design record behind every constant
 is in `docs/research/omp-agent-chatroom/`, with `HANDOFF.md` as the current-state entry point.

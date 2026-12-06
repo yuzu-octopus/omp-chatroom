@@ -80,7 +80,7 @@ async function newSession(
       ? {}
       : {
           model,
-          cacheWarming: false,
+          cacheWarming: "off",
           disableModelFallback: true,
           getApiKey: async () => "offline",
         }),

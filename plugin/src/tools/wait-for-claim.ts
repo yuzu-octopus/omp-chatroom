@@ -6,12 +6,7 @@ import type {
   ExtensionContext,
   ToolDefinition,
 } from "@oh-my-pi/pi-coding-agent";
-import {
-  describeWaitCall,
-  describeWaitResult,
-  renderWaitCall,
-  renderWaitResult,
-} from "../cards/tool-cards";
+import { renderWaitCall, renderWaitResult } from "../cards/tool-cards";
 import { hostSchema } from "../host-schema";
 import { safeRoomText } from "../onboarding/escape";
 import {
@@ -296,8 +291,6 @@ export function registerWaitForClaim(pi: ExtensionAPI): void {
     // `waitCallSummary`'s `wait_for_claim` branch unreachable from any surface.
     renderCall: renderWaitCall,
     renderResult: renderWaitResult,
-    describeCall: describeWaitCall,
-    describeResult: describeWaitResult,
   } satisfies ToolDefinition<TSchema, WaitForClaimDetails> & { interruptible: boolean };
 
   pi.registerTool(tool);

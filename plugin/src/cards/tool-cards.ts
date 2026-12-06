@@ -1,29 +1,23 @@
-import type { AgentToolResult, ToolRenderResultOptions } from "@oh-my-pi/pi-coding-agent";
-import {
-  type Component,
-  Ellipsis,
-  type SymbolKey,
-  span,
-  type Theme,
-  text,
-  truncateToWidth,
-} from "@oh-my-pi/pi-tui"; // TSP builders (native/describe)
-import { createCachedComponent } from "@oh-my-pi/pi-tui/render/render-utils";
-import { renderStatusLine } from "@oh-my-pi/pi-tui/render/status-line";
-import type { NativeToolHead, NativeToolView } from "@oh-my-pi/pi-tui/tools/renderer";
+import type {
+  AgentToolResult,
+  ExtensionRows,
+  ToolRenderResultOptions,
+} from "@oh-my-pi/pi-coding-agent";
+import { truncate } from "@oh-my-pi/pi-tui/text/width";
+import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
 import { safeRoomText } from "../onboarding/escape";
 import type { RoomParams, RoomToolDetails } from "../tools/room";
 import type { WaitForAgentDetails } from "../tools/wait-for-agent";
 import type { WaitForClaimDetails } from "../tools/wait-for-claim";
 import type { WaitForMessageDetails } from "../tools/wait-for-message";
+import { cachedRows, renderStatusLine } from "./render";
 
 /**
- * Tool cards for `room` and the three wait tools (§7.5). Each pair has an ANSI renderer
- * (`renderCall`/`renderResult`) and a semantic TSP view (`describeCall`/`describeResult`) so the
- * cards look native in both terminal backends.
+ * Tool cards for `room` and the three wait tools (§7.5): the renderer pair
+ * (`renderCall`/`renderResult`) that paints the transcript rows.
  *
  * Every string here is either a caller-supplied argument or a room-authored value, so it passes
- * through `plainText`/`safe` before it is styled or described.
+ * through `plainText`/`safe` before it is styled.
  */
 
 /**
@@ -36,20 +30,20 @@ import type { WaitForMessageDetails } from "../tools/wait-for-message";
  */
 const SYMBOL_KEY = { room: "status.info", wait: "status.pending" } as const satisfies Record<
   string,
-  SymbolKey
+  string
 >;
 
 /**
  * The card icon, STYLED — every host tool passes an already-styled override.
  *
  * `renderStatusLine` paints `iconOverride` verbatim; it only applies a tone on the `icon` ENUM
- * path (`pi-tui/src/render/status-line.ts:34-35`). So `theme.symbol(key)` put a bare glyph on the
+ * path (`pi-tui/src/render/status-line.ts:34-35`). So `theme.symbols.symbol(key)` put a bare glyph
  * row, and the room/wait cards were the only tool icons in the transcript with no colour at all.
  * `theme.styledSymbol` is the host's own lookup-then-paint (`pi-tui/src/theme/theme-class.ts:527`),
  * the one `pi-tui/src/tools/ask.ts:682` and its siblings use.
  */
-function styledIcon(key: SymbolKey, theme: Theme): string {
-  return theme.styledSymbol(key, "accent");
+function styledIcon(key: string, theme: Theme): string {
+  return theme.fg("accent", theme.symbols.symbol(key));
 }
 
 /** One-line, ANSI-free summary of the arguments — shared by both backends. */
@@ -179,10 +173,10 @@ function waitResultSummary(details: WaitDetails | undefined): { meta: string[]; 
 }
 
 /** The ANSI card shell: a status line, truncated to the render width, with optional body rows. */
-function card(lines: readonly string[]): Component {
-  return createCachedComponent(
+function card(lines: readonly string[]): ExtensionRows {
+  return cachedRows(
     () => false,
-    (width) => lines.map((line) => truncateToWidth(line, width, Ellipsis.Unicode)),
+    (width) => lines.map((line) => truncate(line, width)),
   );
 }
 
@@ -190,7 +184,7 @@ export function renderRoomCall(
   args: unknown,
   _options: ToolRenderResultOptions,
   theme: Theme,
-): Component {
+): ExtensionRows {
   return card([
     renderStatusLine(
       {
@@ -208,7 +202,7 @@ export function renderRoomResult(
   _options: ToolRenderResultOptions,
   theme: Theme,
   args?: unknown,
-): Component {
+): ExtensionRows {
   const { meta, error } = roomResultSummary(result);
   // ONE row: the head carries the facts, a body row carries CONTENT. The status line is the only
   // place this card's meta is painted (`pi-tui/src/render/status-line.ts:50`), and the card used
@@ -227,53 +221,6 @@ export function renderRoomResult(
   ]);
 }
 
-/**
- * The native (TSP) head data — and the ONE place a result's facts may live.
- *
- * The host merges a call with its result by keeping the CALL's `head` and spreading only the
- * RESULT's `tool` over the call's (`pi-tui/src/chat/tool-execution.ts:1555-1564`, the `head:` line
- * at `:1557` and the `tool:` spread at `:1556`). A count put in `head` — where these describe hooks
- * used to put it — was discarded the moment the result landed, so the settled card read exactly
- * like the pending one. `tool.meta` survives the spread, and the fallback card derives its spans
- * from `tool` when `head` is absent (`:1440-1451`), so the facts reach both native hosts.
- */
-function nativeTool(
-  title: string,
-  target: string | undefined,
-  meta: readonly string[] = [],
-  error?: string,
-): NativeToolHead {
-  return {
-    title,
-    ...(target !== undefined ? { target } : {}),
-    targetKind: "command",
-    ...(meta.length > 0 ? { meta } : {}),
-    // A one-word state note: the host draws it beside the head in BOTH native layouts
-    // (`pi-tui/src/chat/tool-execution.ts:1422`, `:1454-1459`).
-    ...(error ? { note: error } : {}),
-  };
-}
-
-export function describeRoomCall(
-  args: unknown,
-  _options: ToolRenderResultOptions,
-): NativeToolView | undefined {
-  return { tool: nativeTool("Room", roomCallSummary(args)) };
-}
-
-export function describeRoomResult(
-  result: AgentToolResult<RoomToolDetails>,
-  _options: ToolRenderResultOptions,
-  args?: unknown,
-): NativeToolView | undefined {
-  const { meta, error } = roomResultSummary(result);
-  return {
-    tool: nativeTool("Room", args ? roomCallSummary(args) : undefined, meta, error),
-    tone: error ? "error" : "neutral",
-    body: error ? [text([span(error, "error")], { wrap: "word" })] : [],
-  };
-}
-
 // The three wait tools share one card pair; names are scaffold-invented.
 // K13 — typed, not `unknown`: the union of the three `details` payloads.
 export type WaitDetails = WaitForAgentDetails | WaitForMessageDetails | WaitForClaimDetails; // [invented]
@@ -282,7 +229,7 @@ export function renderWaitCall(
   args: unknown,
   _options: ToolRenderResultOptions,
   theme: Theme,
-): Component {
+): ExtensionRows {
   return card([
     renderStatusLine(
       {
@@ -300,7 +247,7 @@ export function renderWaitResult(
   _options: ToolRenderResultOptions,
   theme: Theme,
   args?: unknown,
-): Component {
+): ExtensionRows {
   const { meta, error } = waitResultSummary(result.details);
   // One row, for the reason renderRoomResult documents: head-only meta, never a second copy.
   return card([
@@ -314,24 +261,4 @@ export function renderWaitResult(
       theme,
     ),
   ]);
-}
-
-export function describeWaitCall(
-  args: unknown,
-  _options: ToolRenderResultOptions,
-): NativeToolView | undefined {
-  return { tool: nativeTool("Wait", waitCallSummary(args)) };
-}
-
-export function describeWaitResult(
-  result: AgentToolResult<WaitDetails>,
-  _options: ToolRenderResultOptions,
-  args?: unknown,
-): NativeToolView | undefined {
-  const { meta, error } = waitResultSummary(result.details);
-  return {
-    tool: nativeTool("Wait", args ? waitCallSummary(args) : undefined, meta, error),
-    tone: error ? "error" : "neutral",
-    body: error ? [text([span(error, "error")], { wrap: "word" })] : [],
-  };
 }

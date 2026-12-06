@@ -2,16 +2,9 @@
  * The version pin in version.ts is a dev-time cross-check, and nothing in production calls it — the
  * plugin is version-independent by design and runs against whatever host loads it.
  *
- * What actually breaks across a host bump is not the deep-specifier imports (those all survive; every
- * one has been verified on 18.8.6, 18.8.7 and 18.8.0 in turn) but two host SEMANTICS:
- *
- *  1. **The theme.** On 18.8.7 the host began handing `ctx.ui.custom` a Theme whose `fg` was
- *     undefined, which killed the panel outright ("undefined is not an object (evaluating 'theme.fg')").
- *     A pin never sees it; only exercising the real thing does.
- *  2. **The delivery rule.** The host's own doc comment (agent-session.ts:8796-8798) — "an explicit
- *     deliverAs queues without starting a turn in either state" — is what made T0 fail to wake an
- *     idle agent. Room T0 now sends triggerTurn to compensate; if the host changes that rule again,
- *     only a test that reads the rule from a live session catches it.
+ * What actually breaks across a host bump is not the version string but host SEMANTICS — 19.2.0
+ * deleted the whole pi-tui component world (an extension importing it fails to load) and changed
+ * tool renderers to return nodes-or-rows. Only exercising the real thing catches that.
  *
  * This suite therefore asserts the CONTRACT with the installed host rather than its version string.
  * It is the version-independence gate.
@@ -21,7 +14,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createAgentSession, SessionManager } from "@oh-my-pi/pi-coding-agent";
-import { ensureThemeSync, theme } from "@oh-my-pi/pi-tui";
+import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import { hostSchema } from "../src/host-schema";
 import roomExtension from "../src/index";
 
@@ -32,18 +25,17 @@ test("the installed host carries the deep specifiers the plugin imports, with ex
   // specifier, rather than at first use inside a panel.
   const specs: ReadonlyArray<readonly [spec: string, member: string | null]> = [
     ["@oh-my-pi/pi-coding-agent/internal-urls/local-protocol", "resolveLocalRoot"],
+    ["@oh-my-pi/pi-coding-agent/registry/agent-lifecycle", "AgentLifecycleManager"],
     ["@oh-my-pi/pi-coding-agent/registry/agent-registry", "AgentRegistry"],
     ["@oh-my-pi/pi-coding-agent/session/harness-tags", "escapeHarnessTags"],
     ["@oh-my-pi/pi-coding-agent/utils/event-bus", "EventBus"],
     ["@oh-my-pi/pi-ai", "streamSimple"],
     // Type-only imports: they have no runtime members, so they only have to RESOLVE.
-    ["@oh-my-pi/pi-tui/chat/messages", null], // CustomMessage
-    ["@oh-my-pi/pi-tui/tools/renderer", null], // NativeToolView
-    ["@oh-my-pi/pi-tui/chrome/overlay-box", "topBorder"],
-    ["@oh-my-pi/pi-tui/render/render-utils", "createCachedComponent"],
-    ["@oh-my-pi/pi-tui/render/status-line", "renderStatusLine"],
-    ["@oh-my-pi/pi-tui/theme/active-symbols", "activeThemeSymbol"],
-    ["@oh-my-pi/pi-coding-agent/registry/agent-lifecycle", "AgentLifecycleManager"],
+    ["@oh-my-pi/pi-coding-agent/irc/irc-types", null], // IrcMessage
+    ["@oh-my-pi/pi-tui/theme/contract", null], // Theme
+    // Sanctioned runtime surface (the migration doc's own replacements).
+    ["@oh-my-pi/pi-tui/text/width", "truncate"],
+    ["@oh-my-pi/pi-tui/theme/runtime", "currentTheme"],
     ["@oh-my-pi/pi-utils", "formatAge"],
     ["@oh-my-pi/pi-utils", "sanitizeText"],
   ];
@@ -54,18 +46,19 @@ test("the installed host carries the deep specifiers the plugin imports, with ex
   }
 });
 
-test("the host theme exposes a working fg and string-valued sep/nav/status", () => {
-  // Straight from the 18.8.7 breakage. `resolveTheme` can paper over a broken theme, but the panel
-  // renders colourless if it has to, so the shape is worth asserting here where a failure names it.
-  ensureThemeSync();
-  expect(theme).toBeDefined();
+test("the host theme exposes a working fg and string-valued symbols", () => {
+  // Straight from the 18.8.7 breakage (a Theme whose `fg` was undefined killed the panel
+  // outright). `resolveTheme` can paper over a broken theme, but the panel renders colourless
+  // if it has to, so the shape is worth asserting here where a failure names it. Headless, the
+  // active theme is the default resolved theme — good enough for the shape contract.
+  const theme = currentTheme();
   expect(typeof theme.fg).toBe("function");
   expect(typeof theme.fg("dim", "text")).toBe("string");
-  // These are string-valued getters in the host Theme; consumers INTERPOLATE them, so a function
-  // here would render "(text) => text" into the panel.
-  expect(typeof theme.sep.dot).toBe("string");
-  expect(typeof theme.nav.cursor).toBe("string");
-  expect(typeof theme.status.error).toBe("string");
+  // Consumers INTERPOLATE these, so a function or undefined here would render source text or
+  // "undefined" into the panel.
+  expect(typeof theme.symbols.symbol("sep.dot")).toBe("string");
+  expect(typeof theme.symbols.symbol("nav.back")).toBe("string");
+  expect(typeof theme.symbols.box.horizontal).toBe("string");
 });
 
 // A real session against the installed host takes ~5 s on its own, which is exactly bun's

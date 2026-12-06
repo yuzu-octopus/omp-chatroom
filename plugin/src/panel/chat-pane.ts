@@ -1,4 +1,5 @@
 import { type LayoutRenderer, type Theme, truncateToWidth, visibleWidth } from "@oh-my-pi/pi-tui";
+import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
 import { classify, type Tier } from "../attention/tiers";
 import { safeRoomText } from "../onboarding/escape";
 import type { MemberState } from "../store/room-store";

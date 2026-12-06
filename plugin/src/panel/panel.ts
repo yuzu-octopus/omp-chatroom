@@ -5,14 +5,8 @@ import type {
   ShortcutConflict,
 } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent";
-import {
-  type Component,
-  SplitPane,
-  Stack,
-  type Theme,
-  type TUI,
-  visibleWidth,
-} from "@oh-my-pi/pi-tui";
+import { spaces, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
+import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
 import { safeRoomText } from "../onboarding/escape";
 import { contended, reclaimIfStale, release } from "../store/claims";
 import { cursorFor } from "../store/cursors";
@@ -26,33 +20,30 @@ import {
   createChatPane,
   projectChatRowsIncremental,
 } from "./chat-pane";
-import { FrameChrome } from "./chrome";
-import {
-  adoptHostTheme,
-  BOX_ROUND,
-  type HostThemeInit,
-  hostRealTheme,
-  isUsableTheme,
-  uncolouredTheme,
-} from "./host-theme";
+import { fitWidth, frameBottomRow, frameDividerRow, frameHintRow, frameTopRow } from "./chrome";
+import { resolveTheme } from "./host-theme";
 import { actionFor } from "./keys";
 import { renderRosterStrip } from "./roster-strip";
+/** Minimal host surface the panel paints through (mirrors `ExtensionUiHost`). */
+export interface PanelUi {
+  requestRender(): void;
+  size(): { readonly columns: number; readonly rows: number };
+  suspend?<R>(run: () => Promise<R>): Promise<R>;
+}
 
 export interface RoomPanelOptions {
   // [invented]
   roomId: string;
   store: RoomStore;
-  tui: TUI;
+  ui: PanelUi;
   done: () => void;
   onReleaseClaim: (resource: string) => void; // §6.6 `r`
   onFocusAgent: (agentId: string) => void; // §6.6 `o`
   /** The session that owns the panel; its cursor drives unread marks (I3). */
   selfId: string;
   /**
-   * The theme the host hands the `ctx.ui.custom` factory. The pi-tui `theme` module export is
-   * `export var theme: Theme` — undefined until `initTheme()` runs — so reading the singleton at
-   * panel-render time throws `undefined is not an object (evaluating 'theme.fg')`. Always use the
-   * injected instance.
+   * The theme the host hands the `ctx.ui.custom` factory. Always use the
+   * injected instance (via `resolveTheme`): the panel never reads a global.
    */
   theme: Theme;
   /** Injected in tests; production reads `AgentRegistry.global()` (assumption 9). */
@@ -76,8 +67,25 @@ export const PANEL_SPLIT_AT = 88; // §6.2
  */
 export const PANEL_LEFT_RATIO = 0.52; // §6.2
 export const PANEL_RIGHT_MIN_WIDTH = 30; // §6.2
+export const PANEL_LEFT_MIN_WIDTH = 40; // §6.2 — the chat pane's floor in split mode
 /** §6.8 — the slow relative-age repaint cadence. */
 export const PANEL_AGE_INTERVAL_MS = 5_000;
+
+/**
+ * The split's left content width at `width` — the old `SplitPane.measure` math: the desired
+ * fraction clamped into `[min, splitAvailable - rightMin]`.
+ */
+export function splitLeftWidth(width: number): number {
+  const splitAvailable = Math.max(0, width - 3);
+  const desired = Math.floor(width * PANEL_LEFT_RATIO);
+  const maximumForRight = Math.max(0, splitAvailable - PANEL_RIGHT_MIN_WIDTH);
+  return Math.max(0, Math.min(maximumForRight, Math.max(PANEL_LEFT_MIN_WIDTH, desired)));
+}
+
+/** Whether `width` collapses to the narrow single-pane layout. */
+export function isNarrowWidth(width: number): boolean {
+  return !(width >= PANEL_SPLIT_AT && width - 3 >= PANEL_LEFT_MIN_WIDTH + PANEL_RIGHT_MIN_WIDTH);
+}
 
 // §6.6 — only the keys the panel actually acts on; the full key map is in `keys.ts`.
 const HINTS = [
@@ -96,30 +104,29 @@ const PANEL_RELEASED_TAIL = 200;
 /**
  * The theme's own box vertical — the glyph the split's frame rules are drawn with.
  *
- * The host's chrome helpers read `theme.boxRound` from the host's theme singleton, so the frame
- * rows already follow the user's box style; the split's own rules were a hardcoded "│", the one
- * surface in the tree that did not. A theme without the member (the half-built theme of 18.8.7)
- * falls back to the host's default glyph rather than throwing.
+ * A theme without the member falls back to the ascii glyph rather than throwing.
  */
 function boxVerticalOf(theme: Theme): string {
-  const box: unknown = theme.boxRound;
-  if (typeof box === "object" && box !== null && "vertical" in box) {
-    const vertical: unknown = box.vertical;
-    if (typeof vertical === "string") return vertical;
-  }
-  return BOX_ROUND.vertical;
+  const box = (theme as unknown as { symbols?: { box?: { vertical?: unknown } } }).symbols?.box;
+  const vertical: unknown = box?.vertical;
+  if (typeof vertical === "string") return vertical;
+  return "|";
 }
 
 /**
  * §6.2 Layout A — frame top, `chat | board` split, divider, hint row, frame bottom. Only the visible
  * window is rendered (plain styled string rows via the pane projections), never one component per
  * message (§6.2 perf rule).
+ *
+ * The panel is a plain rows object (`{ render, handleInput, dispose }`), the shape the host's
+ * `ctx.ui.custom` factory returns. No host layout components: the split and the frame stack are
+ * resolved locally from the same math the old `SplitPane`/`Stack` used.
  */
-export class RoomPanel implements Component {
+export class RoomPanel {
   readonly #options: RoomPanelOptions;
   readonly #registry: Pick<AgentRegistry, "list" | "onChange">;
-  readonly #split: SplitPane;
-  readonly #stack: Stack;
+  readonly #chatPane: (width: number, height?: number) => readonly string[];
+  readonly #boardPane: (width: number, height?: number) => readonly string[];
   #rows: ChatRow[] = [];
   #board: BoardRow[] = [];
   /** The live registry's refs — the presence strip is rendered at DRAW time, when the width is known. */
@@ -155,8 +162,6 @@ export class RoomPanel implements Component {
   #offRegistry: (() => void) | undefined;
   #ageTimer: unknown;
   #width = 0;
-  /** The four fixed-height frame rows — host `PanelRows` regions (`hub-frame.ts:146-149`). */
-  #chrome = new FrameChrome();
   #lastRender: readonly string[] = [];
 
   constructor(options: RoomPanelOptions) {
@@ -164,45 +169,20 @@ export class RoomPanel implements Component {
     this.#registry = options.registry ?? AgentRegistry.global();
     const registry = this.#registry;
     const store = options.store;
-    // The split's vertical rule, from the theme's own box glyph.
-    const border = boxVerticalOf(options.theme);
-
-    this.#split = new SplitPane({
-      left: createChatPane(
-        () => this.#rows,
-        0,
-        this.#options.theme,
-        () => this.#chatSelected,
-        () => this.#chatFollow,
-      ),
-      right: createBoardPane(
-        () => this.#board,
-        0,
-        this.#options.theme,
-        () => this.#boardSelected,
-      ),
-      leftSize: { ratio: PANEL_LEFT_RATIO, min: 40 },
-      rightMinWidth: PANEL_RIGHT_MIN_WIDTH,
-      splitAt: PANEL_SPLIT_AT,
-      narrowPane: "left",
-      // The split's frame glyph comes from the theme (`boxRound.vertical`), like the frame rows
-      // the host's chrome helpers draw from the same theme member. A hardcoded "│" here made the
-      // panel the one surface in the tree that did not follow the user's box style. A theme
-      // without the member (the half-built theme of 18.8.7) falls back to the host's own glyph.
-      prefix: border,
-      divider: border,
-      suffix: border,
-    });
-
-    this.#stack = new Stack({
-      children: [
-        { content: this.#chrome.top, height: 1 },
-        { content: this.#split, grow: 1 },
-        { content: this.#chrome.divider, height: 1 },
-        { content: this.#chrome.hint, height: 1 },
-        { content: this.#chrome.bottom, height: 1 },
-      ],
-    });
+    // The split's vertical rule comes from the theme's own box glyph (see #renderSplit).
+    this.#chatPane = createChatPane(
+      () => this.#rows,
+      0,
+      this.#options.theme,
+      () => this.#chatSelected,
+      () => this.#chatFollow,
+    );
+    this.#boardPane = createBoardPane(
+      () => this.#board,
+      0,
+      this.#options.theme,
+      () => this.#boardSelected,
+    );
 
     // §6.8/K10 — per-mount unsubscribes, both released in dispose(); a repeat mount must not
     // accumulate listeners.
@@ -241,35 +221,67 @@ export class RoomPanel implements Component {
     this.#board = this.#projectBoard(store);
     this.#roster = this.#registry.list();
     this.#clampSelection();
-    this.#options.tui?.requestRender?.();
+    this.#options.ui.requestRender();
   }
 
   render(width: number): readonly string[] {
     if (this.#disposed) return this.#lastRender;
     this.#width = width;
-    // Measure BEFORE rendering: the split's children render during `Stack.render`, but the top
-    // border's `┬` must already sit over the divider (and the first frame after a resize must not
-    // use the previous width's mode).
-    const geometry = this.#split.measure(width);
-    const narrow = geometry.mode !== "split";
+    const theme = this.#options.theme as Theme & { bold: (text: string) => string };
+    // Measure BEFORE rendering: the top border's `┬` must already sit over the divider (and the
+    // first frame after a resize must not use the previous width's mode).
+    const narrow = isNarrowWidth(width);
     // One source of truth: the narrow layout renders the FOCUSED pane. `tab` moves the focus (see
-    // `handleInput`), so the pane the keys act on and the pane on screen can never disagree — the
-    // old separate `#narrowOpen` let `tab` show the board while `r` still addressed the chat.
-    this.#split.setNarrowPane(narrow && this.#focus === "board" ? "right" : "left");
-    const chatWidth = narrow ? 0 : (geometry.left?.width ?? 0);
+    // `handleInput`), so the pane the keys act on and the pane on screen can never disagree.
+    const chatWidth = narrow ? 0 : splitLeftWidth(width);
     const title = this.#titleFor(narrow, width, chatWidth);
-    this.#chrome.update(width, title, chatWidth, HINTS, this.#options.theme);
-    const height = Math.max(4, this.#options.tui?.terminal?.rows || 30);
-    this.#stack.setHeight(height);
-    this.#lastRender = this.#stack.render(width);
+    const top = frameTopRow(width, title, chatWidth, theme);
+    const dividerRow = frameDividerRow(width, chatWidth, theme);
+    const hint = frameHintRow(width, HINTS, theme);
+    const bottom = frameBottomRow(width, theme);
+    const height = Math.max(4, this.#options.ui.size().rows || 30);
+    const splitHeight = Math.max(0, height - 4);
+    this.#lastRender = [
+      top,
+      ...this.#renderSplit(width, splitHeight, narrow, chatWidth),
+      dividerRow,
+      hint,
+      bottom,
+    ];
     return this.#lastRender;
+  }
+
+  #renderSplit(width: number, splitHeight: number, narrow: boolean, chatWidth: number): string[] {
+    const border = boxVerticalOf(this.#options.theme);
+    if (narrow) {
+      const contentWidth = Math.max(0, width - 2);
+      const pane = this.#focus === "board" ? this.#boardPane : this.#chatPane;
+      const content = pane(contentWidth, splitHeight);
+      const rows: string[] = [];
+      for (let i = 0; i < splitHeight; i++) {
+        const line = content[i] ?? spaces(contentWidth);
+        rows.push(fitWidth(`${border}${line}${border}`, width));
+      }
+      return rows;
+    }
+    const leftWidth = chatWidth;
+    const rightWidth = Math.max(0, width - 3 - leftWidth);
+    const chatRows = this.#chatPane(leftWidth, splitHeight);
+    const boardRows = this.#boardPane(rightWidth, splitHeight);
+    const rows: string[] = [];
+    for (let i = 0; i < splitHeight; i++) {
+      const left = chatRows[i] ?? spaces(leftWidth);
+      const right = boardRows[i] ?? spaces(rightWidth);
+      rows.push(fitWidth(`${border}${left}${border}${right}${border}`, width));
+    }
+    return rows;
   }
 
   handleInput(data: string): boolean {
     if (this.#disposed) return false;
     // editorEmpty: true — the overlay owns the keyboard; the editor is not visible.
     const action = actionFor(data, {
-      splitMode: this.#split.measure(this.#width).mode,
+      splitMode: isNarrowWidth(this.#width) ? "narrow" : "split",
       editorEmpty: true,
     });
     if (action === null) return false;
@@ -521,14 +533,15 @@ export class RoomPanel implements Component {
     // The short id's "…" is TEXT, the same character the host's own truncation paints.
     const shortId = id.length > 9 ? `${id.slice(0, 8)}…` : id;
     for (const candidate of [id, shortId]) {
-      const head = `Room #${candidate}${theme.sep.dot}${pane}`;
-      const room = Math.max(0, budget - visibleWidth(head) - visibleWidth(theme.sep.dot));
+      const dot = theme.symbols.symbol("sep.dot");
+      const head = `Room #${candidate}${dot}${pane}`;
+      const room = Math.max(0, budget - visibleWidth(head) - visibleWidth(dot));
       const roster = renderRosterStrip(this.#roster, theme, room);
       if (roster === "") continue;
-      return `${head}${theme.sep.dot}${roster}`;
+      return `${head}${dot}${roster}`;
     }
     // No room for the presence strip at any id length: the title is the room and the focus.
-    return `Room #${id}${theme.sep.dot}${pane}`;
+    return `Room #${id}${theme.symbols.symbol("sep.dot")}${pane}`;
   }
 }
 
@@ -540,66 +553,11 @@ export class RoomPanel implements Component {
 const ACTIVE_PANEL = new WeakMap<ExtensionAPI, () => void>();
 
 /**
- * The theme the panel paints with, resolved ONCE (17 call sites read it).
- *
- * The host injects its `Theme` as the factory's 2nd arg, but on 18.8.7 that object arrives WITHOUT
- * `fg` (and possibly the rest), so every `theme.fg(...)` throws "undefined is not an object
- * (evaluating 'theme.fg')" and the panel dies before it renders.
- *
- * THREE steps, in this order:
- *
- * 1. The INJECTED theme, when it is usable. It is the host's own theme, so the panel keeps the
- *    user's colours and glyphs. It is published to the host's module singleton only when that
- *    singleton holds nothing usable — the panel's frame rows come from
- *    `pi-tui/chrome/overlay-box`, whose `topBorderSplit`/`divider`/`bottomBorder` read the host
- *    `theme` singleton rather than the theme the factory handed us, and under the plugin that
- *    singleton is uninitialised, so every one of them throws "undefined is not an object
- *    (evaluating 'theme.boxRound')" and takes the panel with it. (The roster strip paints from the
- *    handed theme; see host-theme.ts.)
- *
- * 2. The host's REAL theme, with the USER's settings. `hostRealTheme()` (host-theme.ts) is the
- *    host's own way to fill the module singleton with a COMPLETE host `Theme`: it leaves a healthy
- *    singleton alone, and when the singleton is empty or half-built it calls the host's own
- *    `initThemeSync(preset, colorBlind)` — which PRESERVES the user's symbol-preset override and
- *    the user's colour-blind mode, where the old `ensureThemeSync()` wiped both and built the
- *    theme with the default "unicode" set. The host's theme loader is called inside a try/catch:
- *    its own `loadThemeSync("dark", …)` fallback sits OUTSIDE its try/catch, so a broken loader
- *    throws out of it — unguarded, that throw killed the panel and the last-resort branch below
- *    was never reached.
- *
- * 3. The hand-rolled fallback (`uncolouredTheme`) — the LAST resort, for a host whose theme
- *    machinery is broken beyond the singleton. The fallback is a shim, not a host theme, and it is
- *    published to the singleton ONLY because the host's chrome helpers read that singleton and
- *    would otherwise die on a half-built one. Publishing it is a contract: the fallback answers
- *    EVERY public member of the host's `Theme` class, because in production the plugin and the
- *    host share ONE `pi-tui` instance and the host reads its own members off the published theme
- *    (see host-theme.ts). The publish is exception-safe, and the host's symbol mirror is restored
- *    in a `finally`, so the host's own UI never reads a fallback.
- *
- * `init` is the host's own theme initialiser (`initThemeSync`), and it is a parameter only so the
- * guard around it — the try/catch that keeps the last-resort branch reachable — can be exercised
- * by making the host's initialiser fail. Everything else on the path is the real one.
+ * The theme the panel paints with, resolved ONCE via `host-theme.ts`: the injected theme when
+ * usable, else the host's current theme when usable, else the colour-less fallback.
+ * Re-exported for tests.
  */
-export function resolveTheme(injected: Theme | undefined, init?: HostThemeInit): Theme {
-  if (isUsableTheme(injected)) {
-    adoptHostTheme(injected);
-    return injected;
-  }
-  // The host's own theme, built with the user's own settings. The binding is live, so the re-read
-  // inside `hostRealTheme` sees what it just published.
-  const real = hostRealTheme(init);
-  if (real !== undefined) {
-    // The singleton IS the host's theme, so there is nothing to publish: `adoptHostTheme` leaves a
-    // healthy singleton alone.
-    adoptHostTheme(real);
-    return real;
-  }
-  // The fallback's own path is exception-safe: a snapshot that cannot be read degrades the
-  // GLYPHS, never the members, and the publish swallows a listener that throws.
-  const shim = uncolouredTheme();
-  adoptHostTheme(shim);
-  return shim as unknown as Theme;
-}
+export { resolveTheme };
 
 /**
  * §6.1/§6.8 — open the overlay. Guarded for non-TUI modes (RPC `custom` returns `undefined as never`)
@@ -624,7 +582,7 @@ export async function openRoomPanel(pi: ExtensionAPI, ctx: ExtensionContext): Pr
 
   try {
     await ctx.ui.custom<void>(
-      (tui, theme, _keybindings, done) => {
+      (ui, theme, _keybindings, done) => {
         let unsubscribe: () => void = () => {};
         let closed = false;
         // Idempotent: `handleInput` may fire `done` more than once (a second `esc`, a key arriving
@@ -639,7 +597,10 @@ export async function openRoomPanel(pi: ExtensionAPI, ctx: ExtensionContext): Pr
         const panel = new RoomPanel({
           roomId: store.roomId,
           store,
-          tui,
+          ui: {
+            requestRender: () => ui.requestRender(),
+            size: () => ui.size(),
+          },
           done: close,
           selfId: ctx.agent.id,
           theme: resolveTheme(theme),
@@ -673,7 +634,7 @@ export async function openRoomPanel(pi: ExtensionAPI, ctx: ExtensionContext): Pr
             panel.refresh();
           },
           onFocusAgent: (agentId: string) => {
-            // No extension-facing focus action exists on `ExtensionAPI` (verified 18.7.0); the overlay
+            // No extension-facing focus action exists on `ExtensionAPI`; the overlay
             // can only name the agent and let the human jump via the agent hub.
             ctx.ui.notify(`agent ${agentId} — use the agent hub to focus its session`, "info");
           },
@@ -690,16 +651,7 @@ export async function openRoomPanel(pi: ExtensionAPI, ctx: ExtensionContext): Pr
         ACTIVE_PANEL.set(pi, close);
         return panel;
       },
-      {
-        overlay: true,
-        overlayOptions: {
-          fullscreen: true,
-          anchor: "bottom-center",
-          width: "100%",
-          maxHeight: "100%",
-          margin: 0,
-        },
-      },
+      { overlay: true },
     );
   } catch (error) {
     ctx.ui.notify(

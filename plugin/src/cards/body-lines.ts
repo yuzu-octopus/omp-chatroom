@@ -1,4 +1,5 @@
-import { Ellipsis, replaceTabs, type Theme, truncateToWidth } from "@oh-my-pi/pi-tui";
+import { replaceTabs, truncate } from "@oh-my-pi/pi-tui/text/width";
+import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
 import { safeRoomText } from "../onboarding/escape";
 
 export interface BodyLinesOptions {
@@ -15,7 +16,7 @@ export interface BodyLinesOptions {
  * `<room-authored>` region marker) before it is styled: a body can neither forge a harness block
  * nor close the region it is rendered inside.
  *
- * The width cap is the host's: `truncateToWidth(line, BODY_LINE_CHARS, Ellipsis.Unicode)` —
+ * The width cap is the host's: `truncate(line, BODY_LINE_CHARS)` —
  * CELLS, not characters. The copy sliced the first 100 CHARACTERS, which is 200 cells for a CJK
  * line and 50 for a line of emoji: the row was then twice the width the cap promised, and the
  * card's own frame cut it back, so a wide-glyph body lost half its preview. The truncation also
@@ -31,7 +32,7 @@ export function bodyLines(
   opts: BodyLinesOptions,
 ): string[] {
   const cap = expanded ? EXPANDED_BODY_LINES : opts.collapsedLines;
-  const quote = theme.fg("dim", theme.md.quoteBorder);
+  const quote = theme.fg("dim", theme.symbols.symbol("md.quoteBorder"));
   const all = body
     .replace(/\r/g, "")
     .split("\n")
@@ -40,12 +41,11 @@ export function bodyLines(
       (line) =>
         `${opts.indent}${quote} ${theme.fg(
           "toolOutput",
-          safeRoomText(replaceTabs(truncateToWidth(line, BODY_LINE_CHARS, Ellipsis.Unicode))),
+          safeRoomText(replaceTabs(truncate(line, BODY_LINE_CHARS))),
         )}`,
     );
   if (all.length <= cap) return all;
-  // The counter's "…" is TEXT — the same ellipsis character the host's own truncation paints
-  // (`Ellipsis.Unicode` is a numeric strategy enum in the host, not a string).
+  // The counter's "…" is TEXT — the same ellipsis character the host's own truncation paints.
   return [
     ...all.slice(0, cap),
     `${opts.indent}${quote} ${theme.fg("dim", `… +${all.length - cap} more lines`)}`,
