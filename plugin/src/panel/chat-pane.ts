@@ -1,10 +1,13 @@
-import { type LayoutRenderer, type Theme, truncateToWidth, visibleWidth } from "@oh-my-pi/pi-tui";
+import { truncate, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
 import { classify, type Tier } from "../attention/tiers";
 import { safeRoomText } from "../onboarding/escape";
 import type { MemberState } from "../store/room-store";
 import type { RoomRecord, StatusObject } from "../store/schema";
 import { fitWidth } from "./chrome";
+
+/** A windowed layout renderer: visible slice at `(width, height)`. */
+export type LayoutRenderer = (width: number, height?: number) => readonly string[];
 
 export interface ChatRow {
   // [invented]
@@ -29,15 +32,24 @@ const TIER_TONE: Record<Tier, "error" | "warning" | "muted"> = {
   T2: "muted",
 };
 
-// The status glyph per tier. `status.muted` does not exist in the theme's SymbolKey union, so
-// T2 borrows `info` and keeps the muted tone above. The glyph's CELL WIDTH is the user's choice,
-// not ours: the unicode set paints a one-cell glyph, the ascii set paints "[!!]" (four cells), and
-// the row's budget is measured, so a wider glyph costs the body cells rather than the row.
+// The status glyph per tier. `status.muted` does not exist, so T2 borrows `info` and keeps the
+// muted tone above. The glyph's CELL WIDTH is the user's choice, not ours: the unicode set paints
+// a one-cell glyph, the ascii set paints "[!!]" (four cells), and the row's budget is measured, so
+// a wider glyph costs the body cells rather than the row.
 const TIER_GLYPH: Record<Tier, "error" | "warning" | "info"> = {
   T0: "error",
   T1: "warning",
   T2: "info",
 };
+
+/** Bold via the theme when it offers it, else the same SGR 1/22 the host paints. */
+function boldOf(theme: Theme, text: string): string {
+  const maybe = (theme as unknown as { bold?: unknown }).bold;
+  if (typeof maybe === "function") {
+    return (maybe as (text: string) => string).call(theme, text);
+  }
+  return `\x1b[1m${text}\x1b[22m`;
+}
 
 type MsgRecord = Extract<RoomRecord, { kind: "msg" }>;
 
@@ -45,9 +57,8 @@ type MsgRecord = Extract<RoomRecord, { kind: "msg" }>;
  * The row's clock, in LOCAL time.
  *
  * The row used to slice `toISOString()`, which is UTC — so the panel's clock disagreed with the
- * host's own transcript (which renders `toLocaleTimeString`, `pi-tui/src/chat/user-message.ts:246`)
- * and with the host's local-date helper (`pi-tui/src/chrome/local-date.ts`, `getHours()`). A reader
- * comparing the panel with the transcript saw two different times for the same message.
+ * host's own transcript. A reader comparing the panel with the transcript saw two different times
+ * for the same message.
  */
 function clockOf(ts: number): string {
   const date = new Date(ts);
@@ -153,9 +164,7 @@ export interface ChatProjection {
 }
 
 /**
- * Everything `classify` and the row's `mention` flag read off the viewer (`attention/tiers.ts`:
- * `agentId`, `lastMessageId`, `waitedResource`, `topics`, `heldTopics`, `threadRoots`; `muted` rides
- * along because the panel's viewer is the same member state the delivery layer reads).
+ * Everything `classify` and the row's `mention` flag read off the viewer.
  *
  * A projection is only reusable while this key is unchanged: a topic the viewer starts following
  * turns its T2 rows into T1, and the rows already built cannot be re-tiered without re-classifying.
@@ -191,26 +200,14 @@ function advanceUnread(rows: ChatRow[], from: number, cursor: number): number {
 }
 
 /**
- * Test-only seam (the `__compactTest` idiom, `store/compactor.ts:87`): how many times the chat
- * projection rebuilt every row. A refresh after one append must not move it.
+ * Test-only seam: how many times the chat projection rebuilt every row. A refresh after one
+ * append must not move it.
  */
 export const __chatPaneTest: { fullProjections: number } = { fullProjections: 0 };
 
 /**
  * §6.8 — the incremental projection: append the rows `records.slice(watermark)` produce, flip only
  * the `unread` flags the cursor has moved past, and keep the parent index.
- *
- * `refresh()` used to project every record on every store append and registry change — measured
- * 2.1 ms at 5000 records and 8.6 ms for the 8000-byte maximum body, against <0.001 ms to project
- * the appended records alone — while the pane renders at most a pane-height tail. A full rebuild is
- * only needed when the rows are no longer a prefix of the new projection: retention shrank the log
- * (`records.length < watermark`), the viewer state changed, or the cursor rewound (a reset).
- *
- * The one semantic the incremental path does not reproduce is a `replyTo` that names a record LATER
- * in the log: the full projection resolves it because it indexes every message first, while the
- * incremental one sees the parent only when it arrives. A forward reference is a corrupt log, and
- * the next rebuild (retention or a viewer change) resolves it; reply chains inside the projected
- * window — the indentation the pane promises — are unchanged.
  */
 export function projectChatRowsIncremental(
   records: readonly RoomRecord[],
@@ -279,9 +276,7 @@ export function projectChatRowsIncremental(
  * the pane. Every line is exactly `width` cells (the caller has already sliced the window).
  *
  * The width is BUDGETED, not guessed: the head is rendered first and measured, and the body takes
- * what is left. The old fixed `width - 32` reserve was a guess at the head's length — at a narrow
- * width the head alone is longer than 32 cells, so the body was cut to nothing and the row was then
- * truncated, taking the topic and the ledger with it.
+ * what is left.
  */
 export function renderChatRows(
   rows: readonly ChatRow[],
@@ -290,43 +285,45 @@ export function renderChatRows(
   selected = -1,
 ): string[] {
   return rows.map((row, index) => {
-    const unread = row.unread ? theme.fg("accent", theme.nav.cursor) : " ";
-    // D3: the theme owns the status glyph per severity (theme-class.ts:485-503). Painting the
-    // ASCII "T0"/"T1"/"T2" made the badge 2 cells and the only row element not theme-sourced.
-    // There is no `status.muted` key, so T2 uses glyph `status.info` with the muted tone. The
-    // glyph's cell width is the USER's active set (the ascii set paints "[!!]", four cells), so the
-    // head is measured with `visibleWidth` below — a wider glyph costs the body, never the row.
-    const badge = theme.fg(TIER_TONE[row.tier], theme.status[TIER_GLYPH[row.tier]]);
+    const unread = row.unread ? theme.fg("accent", theme.symbols.symbol("nav.cursor")) : " ";
+    // D3: the theme owns the status glyph per severity. There is no `status.muted` key, so T2 uses
+    // glyph `status.info` with the muted tone. The glyph's cell width is the USER's active set, so
+    // the head is measured with `visibleWidth` — a wider glyph costs the body, never the row.
+    const badge = theme.fg(
+      TIER_TONE[row.tier],
+      theme.symbols.symbol(`status.${TIER_GLYPH[row.tier]}`),
+    );
     const time = theme.fg("dim", clockOf(row.ts));
     const author = row.mention
-      ? theme.bold(theme.fg("accent", safeRoomText(row.author)))
-      : theme.bold(safeRoomText(row.author));
+      ? boldOf(theme, theme.fg("accent", safeRoomText(row.author)))
+      : boldOf(theme, safeRoomText(row.author));
     const indent =
-      row.threadDepth > 0 ? theme.tree.vertical.repeat(row.threadDepth) + theme.tree.branch : "";
-    // The visible cursor: the row the panel's actions address is the row the user can see. The
-    // glyph is the THEME's own "selected" symbol (nav.selected) — the house rule is that every
-    // row element comes from the theme, and the fallback theme defines nav.selected.
-    const marker = index === selected ? theme.fg("accent", theme.nav.selected) : " ";
-    // D2: one space between the unread cursor and the badge. D1: `sep.dot` is already " · " with its
-    // flanks (symbols.ts:455), so it must not be wrapped in more spaces. D7: the separator between
-    // author and topic is `nav.selected`, a SymbolKey, not a hardcoded "›".
+      row.threadDepth > 0
+        ? theme.symbols.symbol("tree.vertical").repeat(row.threadDepth) +
+          theme.symbols.symbol("tree.branch")
+        : "";
+    // The visible cursor: the row the panel's actions address is the row the user can see.
+    const marker =
+      index === selected ? theme.fg("accent", theme.symbols.symbol("nav.selected")) : " ";
+    // D2: one space between the unread cursor and the badge. D1: `sep.dot` already carries its own
+    // flanks, so it must not be wrapped in more spaces. D7: the separator between author and topic
+    // is `nav.selected`, not a hardcoded "›".
+    const dot = theme.symbols.symbol("sep.dot");
+    const selectedGlyph = theme.symbols.symbol("nav.selected");
     const headText =
-      `${marker}${unread}${badge} ${time} ${indent}${author}${theme.sep.dot}` +
-      `${theme.fg("muted", safeRoomText(row.topic))}${theme.nav.selected}`;
-    // R6 — the topic's status ledger, as the human sees it: is this topic looping, and who is next.
-    // A ledger the panel cannot show is a ledger nobody reads.
+      `${marker}${unread}${badge} ${time} ${indent}${author}${dot}` +
+      `${theme.fg("muted", safeRoomText(row.topic))}${selectedGlyph}`;
+    // R6 — the topic's status ledger.
     const status = row.status === undefined ? "" : statusLine(row.status, theme);
     const statusWidth = visibleWidth(status);
     // The head is BOUNDED before it is measured. The author and the topic are room-authored and
     // unbounded, and a head wider than the row made `free` zero: the body got nothing and the row
-    // was then truncated from the tail — taking the ledger, the actionable half of the row, with
-    // it. Cutting the head to the row minus the ledger's cells keeps the ledger reserved no matter
-    // how long the topic is.
-    const head = truncateToWidth(headText, Math.max(0, width - statusWidth));
+    // was then truncated from the tail — taking the ledger with it. Cutting the head to the row
+    // minus the ledger's cells keeps the ledger reserved no matter how long the topic is.
+    const head = truncate(headText, Math.max(0, width - statusWidth));
     // The body takes what the head and the ledger leave.
     const bodyWidth = Math.max(0, width - visibleWidth(head) - statusWidth);
-    const body =
-      bodyWidth === 0 ? "" : truncateToWidth(row.body.replace(/[\r\n]+/g, " "), bodyWidth);
+    const body = bodyWidth === 0 ? "" : truncate(row.body.replace(/[\r\n]+/g, " "), bodyWidth);
     return fitWidth(head + body + status, width);
   });
 }
@@ -334,15 +331,9 @@ export function renderChatRows(
 /**
  * R6 — the ledger in one line: `looping · next AgentB · publish it`.
  *
- * Only the parts a human watching the panel needs: the loop flag (the failure it prevents), the next
- * actor, and the instruction. The rest of the ledger is the agent's business.
- *
- * Each part is styled on its OWN, the way the host's `renderStatusLine` styles its fragments
- * (`pi-tui/src/render/status-line.ts`): `theme.fg` ends every string with `\x1b[39m`
- * (`theme-class.ts:350`), so wrapping already-styled parts in one outer `fg` reset the outer tone
- * for everything after the first part — the muted ledger text after "looping" came out in the
- * terminal's default colour. The parts are also joined with `sep.dot` (which already carries its
- * own flanks) after ONE space, not wrapped in spaces of its own.
+ * Each part is styled on its OWN: `theme.fg` ends every string with a reset, so wrapping
+ * already-styled parts in one outer `fg` would reset the outer tone for everything after the
+ * first part.
  */
 function statusLine(status: StatusObject, theme: Theme): string {
   const parts: string[] = [];
@@ -354,7 +345,7 @@ function statusLine(status: StatusObject, theme: Theme): string {
   const instruction = safeRoomText(status.instruction_or_question.answer.trim());
   if (instruction !== "") parts.push(theme.fg("muted", instruction));
   if (parts.length === 0) return "";
-  return ` ${parts.join(theme.sep.dot)}`;
+  return ` ${parts.join(theme.symbols.symbol("sep.dot"))}`;
 }
 
 /**
@@ -363,13 +354,6 @@ function statusLine(status: StatusObject, theme: Theme): string {
  *
  * `getSelected` is the index into the FULL row list (the panel's selection), so the marker lands
  * on the row the user is on even when the pane shows only the tail.
- *
- * `followsTail` is the panel's follow state, and it is what makes a live room live: while it is
- * true the window is ALWAYS the newest `size` rows and the selection tracks the newest row, so rows
- * appended after the first clamp still arrive. Without it the clamped selection fell `size` rows
- * behind the log, the `selected < start` branch below pinned the window to that row, and the pane
- * followed for exactly `size` new rows before freezing. Scrolling away from the tail drops follow
- * mode, and the window follows the selection again so the marker is never invisible.
  */
 export function createChatPane(
   getRows: () => readonly ChatRow[],
@@ -378,7 +362,7 @@ export function createChatPane(
   getSelected: () => number = () => -1,
   followsTail: () => boolean = () => false,
 ): LayoutRenderer {
-  return (width: number, paneHeight: number | undefined): readonly string[] => {
+  return (width: number, paneHeight?: number): readonly string[] => {
     const size = Math.max(0, paneHeight ?? height);
     const rows = getRows();
     const selected = getSelected();
